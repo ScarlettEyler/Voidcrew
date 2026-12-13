@@ -4,7 +4,9 @@ ALLOW_VOTE_TRANSFER
 
 ## Round duration in minutes of game time, read at roundstart. Defaults to 360 without a config entry.
 ## 0 disables the automatic fleet jump and restores early round ends and transfer votes.
-#ROUND_TIME_LIMIT 360
+## Raised from the six-hour default to no limit at all: the fleet only jumps when the crew
+## asks it to, and a round lasts as long as people are playing it.
+ROUND_TIME_LIMIT 0
 
 ## Makes all ship hulls, themes, and modules free: everything shows as unlocked
 ## in the shipyard and no ship parts are ever charged. Set to 1 to enable.
