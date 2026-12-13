@@ -56,4 +56,8 @@
 		var/tl = SSticker.GetTimeLeft()
 		to_chat(src, "Please set up your character and select \"Ready\". The game will start [tl > 0 ? "in about [DisplayTimeText(tl)]" : "soon"].")
 
+	// VOIDCREW EDIT - non-session round: hand the player their ship back from the autosave.
+	// The check reads the database, so it runs on its own and queues a launch for SSovermap.
+	autorestore_queue()
+
 

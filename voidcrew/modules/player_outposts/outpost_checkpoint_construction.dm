@@ -367,6 +367,17 @@
 
 /// Runs once on the loaded, frozen copy, before anyone could reach any of it.
 /datum/checkpoint_construction/proc/prepare_copy()
+	// An autosave restore is a running round's continuation: its loose items, stock, machine
+	// parts and reagents are exactly what the save preserved, so none of it is scrubbed and no
+	// machine is reset. What was inside containers and what was painted on the floor goes back
+	// a moment later, once the hull has settled.
+	if(snapshot?.preserve_fixtures)
+		var/datum/ship_checkpoint/deferred_restore = new
+		deferred_restore.container_contents = snapshot.container_contents?.Copy()
+		deferred_restore.decals = snapshot.decals?.Copy()
+		addtimer(CALLBACK(deferred_restore, TYPE_PROC_REF(/datum/ship_checkpoint, restore_container_contents_for), port), 2 SECONDS)
+		mark_phase("keep_as_saved")
+		return
 	// Scrubbing and restoring stay in one tick: a machine processed in between would run with
 	// its stock gone and its parts not yet restored (an APC without its cell, for one).
 	// Initialization may stock lockers or engine tanks even though no items were saved.

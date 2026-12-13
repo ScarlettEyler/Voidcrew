@@ -147,6 +147,10 @@ SUBSYSTEM_DEF(overmap)
 	// queue, and everything waiting on it would sit there for the rest of the round.
 	worldgen_watchdog()
 
+	// Ship autosave: a cheap check every fire, the interval lives in ship_save_autosave.dm.
+	if(GLOB.ship_saves)
+		GLOB.ship_saves.autosave_tick()
+
 /**
  * Once-a-minute derelict bookkeeping over the whole fleet. Occupancy is the only
  * signal, and has_active_crew() is what it means: a living, connected player aboard,

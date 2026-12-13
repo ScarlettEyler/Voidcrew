@@ -1,6 +1,9 @@
 /datum/map_template/shuttle/voidcrew
 	/// The ship's account starts empty rather than with the usual commissioning funds.
 	var/no_starting_funds = FALSE
+	/// Keep the items the loaded map carried instead of stripping them. Set for autosaves,
+	/// which are a restore of a round in progress rather than a fresh purchase.
+	var/keep_loaded_items = FALSE
 
 /// Runs in create_ship() on the loaded ship, with atmos still paused. Must not sleep.
 /datum/map_template/shuttle/voidcrew/proc/finish_loaded_copy(obj/docking_port/mobile/voidcrew/loaded)
@@ -14,20 +17,36 @@
 /datum/map_template/shuttle/voidcrew/commissioned/checkpoint/finish_loaded_copy(obj/docking_port/mobile/voidcrew/loaded)
 	if(!blueprint)
 		return
+	// Whether this load is an autosave restore rather than a paid hull. The snapshot carries the
+	// flag too (preserve_fixtures is set only by autosave capture), so a template copy made on
+	// the way through setup_from_template cannot lose it.
+	var/restoring_autosave = keep_loaded_items || blueprint.preserve_fixtures
+	log_game("SHIP LOAD: keep_loaded_items=[keep_loaded_items], snapshot_autosave=[blueprint.preserve_fixtures], restoring_autosave=[restoring_autosave].")
 	// A saved port stores no name, and create_ship() names the ship after its port.
 	loaded.name = name
-	checkpoint_clear_stock(loaded, ship_save_restocked())
+	// A saved hull is a running round's continuation, always: its loose items, closets,
+	// machines and their parts come back exactly as captured. The old paid-hull handling
+	// (scrub loose items, reset stock, rebuild component parts) is gone on purpose - it
+	// deleted precisely what the save had preserved.
 	for(var/turf/tile as anything in loaded.return_turfs())
 		if(!(get_area(tile) in loaded.shuttle_areas))
 			continue
 		for(var/obj/machinery/machine in tile)
-			checkpoint_restore_machine(machine)
-			checkpoint_provision_machine(machine)
 			// Player ships carry no door access.
 			if(istype(machine, /obj/machinery/door))
 				var/obj/machinery/door/door = machine
 				door.req_access = null
 				door.req_one_access = null
+	// An autosave puts what was inside closets, machines and pots back a moment later, once
+	// every machine and component has finished initializing. Applied here instead, closets
+	// ran their stock logic on top of the restored items and the range replaced its pot.
+	// The timer must NOT hold the save datum: launch() deletes it right after loading, and a
+	// callback on a deleted datum is silently skipped. A detached copy carries the tree.
+	if(blueprint)
+		var/datum/ship_checkpoint/deferred_restore = new
+		deferred_restore.container_contents = blueprint.container_contents?.Copy()
+		deferred_restore.decals = blueprint.decals?.Copy()
+		addtimer(CALLBACK(deferred_restore, TYPE_PROC_REF(/datum/ship_checkpoint, restore_container_contents_for), loaded), 2 SECONDS)
 	blueprint.restore_progress(loaded)
 	blueprint = null
 
@@ -54,7 +73,11 @@
 		to_chat(player, span_warning("Your ship is already being prepared. Please wait..."))
 		return
 	var/player_ckey = player.ckey
-	var/denial = retrieve_denial(player_ckey, slot)
+	// The autosave slot is internal: it is not in the player's cache, is not spent on use
+	// and is not denied by the "no such record" checks that read that cache.
+	// Only autosaves exist now: every restore is a running round continuation.
+	var/autosave = TRUE
+	var/denial = autosave ? null : retrieve_denial(player_ckey, slot)
 	if(denial)
 		to_chat(player, span_warning(denial))
 		return player.select_ship()
@@ -93,7 +116,7 @@
 	// The read slept, so the hull this was saved from may be back in service or replaced by now.
 	var/datum/weakref/source = snapshot.source_ship
 	var/obj/structure/overmap/ship/original = source?.resolve()
-	denial = retrieve_denial(player_ckey, slot, allow_busy = TRUE) || (original?.checkpoint_rebuilding ? "Already under way." : null)
+	denial = autosave ? (original?.checkpoint_rebuilding ? "Already under way." : null) : (retrieve_denial(player_ckey, slot, allow_busy = TRUE) || (original?.checkpoint_rebuilding ? "Already under way." : null))
 	if(denial)
 		qdel(snapshot)
 		cancel_retrieval(player_ckey, slot)
@@ -106,6 +129,7 @@
 
 	to_chat(player, span_notice("[snapshot.ship_name] is being prepared. Please be patient!"))
 	var/datum/map_template/shuttle/voidcrew/commissioned/checkpoint/template = new(snapshot)
+	template.keep_loaded_items = autosave
 	// Not holding the old hull while this waits: it can be deleted in the meantime.
 	original = null
 	var/carried_funds = snapshot.carried_funds
@@ -145,8 +169,13 @@
 		return player.select_ship()
 
 	// The ship exists now, whether or not its captain stayed to board it. Left, they can join it from the menu.
+	// An autosave is spent like a manual save: one restore per checkpoint, which is what keeps a
+	// stocked hull from being duplicated every time the server restarts.
 	spend(player_ckey, slot)
-	log_game("[player_ckey] launched [target.name] from ship save slot [slot].")
+	if(autosave)
+		log_game("[player_ckey] was restored onto [target.name] from the autosave.")
+	else
+		log_game("[player_ckey] launched [target.name] from ship save slot [slot].")
 	// The old hull is replaced now, and its money comes across.
 	if(original)
 		var/balance = original.retire_replaced_hull()
@@ -165,3 +194,4 @@
 		to_chat(player, span_danger("Ship spawned, but you were unable to be spawned. You can likely try to spawn in the ship through joining normally, but if not, please contact an admin."))
 		player.spawning_ship = FALSE
 		player.select_ship()
+

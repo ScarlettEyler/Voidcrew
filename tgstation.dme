@@ -7837,6 +7837,7 @@
 #include "voidcrew\modules\ship_combat\electronic_warfare\ew_suite.dm"
 #include "voidcrew\modules\ship_purchase\ship_economy_database.dm"
 #include "voidcrew\modules\ship_purchase\transaction_helpers.dm"
+#include "voidcrew\modules\ship_saves\ship_save_autosave.dm"
 #include "voidcrew\modules\ship_saves\ship_save_capture.dm"
 #include "voidcrew\modules\ship_saves\ship_save_console.dm"
 #include "voidcrew\modules\ship_saves\ship_save_construction.dm"

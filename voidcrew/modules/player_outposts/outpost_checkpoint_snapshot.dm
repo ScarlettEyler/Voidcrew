@@ -116,6 +116,16 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/progress_print
 	/// Credits this save holds for the ship it loads as.
 	var/carried_funds = 0
+	/// Items standing INSIDE closets and crates, which the tile grid cannot express:
+	/// list(list("x" = local_x, "y" = local_y, "items" = list(list("type" = text, "vars" = list())))).
+	var/list/container_contents = list()
+	/// Autosave capture: keep fixture stock state as it was, instead of letting a loaded
+	/// closet or vendor restock itself on first open.
+	var/preserve_fixtures = FALSE
+	/// Autosave capture: log items that were skipped, so a missing object can be traced.
+	var/log_skipped_items = FALSE
+	/// Decals painted on the hull's turfs: list(list("x", "y", "type", "vars")).
+	var/list/decals = list()
 
 /datum/ship_checkpoint/Destroy()
 	outpost = null
@@ -130,6 +140,16 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 
 /// Ports are handled separately and cannot carry NPC types.
 /datum/ship_checkpoint/proc/includes_object(obj/object)
+	// Loose items are part of the hull as much as its walls: a restored ship that lost
+	// everything lying on its floor is not the ship the crew left.
+	// Decals are deliberately NOT captured yet: blood and spills were restored onto the
+	// wrong tiles and floated in space, so they stay out until they can be placed properly.
+	if(istype(object, /obj/item))
+		if(object.flags_1 & HOLOGRAM_1)
+			return FALSE
+		if(is_type_in_typecache(object, GLOB.outpost_checkpoint_excluded))
+			return FALSE
+		return TRUE
 	return ship_save_keeps_object(object)
 
 /// Preserve placement and construction settings; inventories are never serialized.
@@ -137,6 +157,9 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/list/properties = list()
 	var/list/keys = list("dir", "color", "pixel_x", "pixel_y", "name")
 	var/saved_type = object.type
+	// Read the variable list once: every object.vars[...] access rebuilds it in BYOND, and a
+	// hull capture touches hundreds of atoms with dozens of vars each.
+	var/list/atom_vars = object.vars
 	if(ismachinery(object))
 		var/obj/machinery/machine = object
 		saved_type = machine.checkpoint_type()
@@ -152,8 +175,8 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 		if(istype(object, /obj/structure/closet/crate))
 			keys += list("lid_icon", "lid_icon_state")
 		keys += list("icon", "icon_door", "base_icon_state", "enable_door_overlay", "has_opened_overlay", "has_closed_overlay", "wall_mounted", "horizontal", "locked", "req_one_access")
-		// Closet stock is generated lazily on first opening. Only a stocked fixture's ever is.
-		if(!GLOB.ship_save_stocked_fixtures[saved_type])
+		// Closet stock is generated lazily on first opening. Only a stocked fixture's ever is.`r`n`t`t// An autosave keeps what the crew left, so even stocked fixtures load already emptied.
+		if(preserve_fixtures || !GLOB.ship_save_stocked_fixtures[saved_type])
 			properties += "contents_initialized = 1"
 		if(istype(object, /obj/structure/closet/crate/secure/loot))
 			// A saved freight shell never receives a fresh code-lock payout.
@@ -174,11 +197,39 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 		keys += "open_ports"
 	if(istype(object, /obj/machinery/duct))
 		keys += list("duct_layer", "duct_color", "connects")
+	// Universal state sweep: every plain variable (number, text, type) that differs from the
+	// type's own default is recorded. This is what makes a microwave keep "broken/open", a
+	// dispenser keep its counters and a door keep its bolts, without a per-type whitelist.
+	var/list/var_names = checkpoint_var_names(object)
+	if(ismachinery(object) || isstructure(object))
+		var/list/known_keys = list()
+		for(var/existing_key in keys)
+			known_keys[existing_key] = TRUE
+		for(var/state_var in var_names)
+			if(known_keys[state_var] || (state_var in GLOB.checkpoint_state_skip_vars))
+				continue
+			var/state_value = atom_vars[state_var]
+			if(!isnum(state_value) && !istext(state_value) && !ispath(state_value))
+				continue
+			if(state_value == initial(atom_vars[state_var]))
+				continue
+			keys += state_var
+	// Loose items carry their state, not just their type: a stack of 30 sheets is not a stack
+	// of one, a half-empty battery must stay half-empty and an ID keeps its job.
+	if(istype(object, /obj/item/stack))
+		var/obj/item/stack/saved_stack = object
+		keys += "amount"
+		if(saved_stack.material_type)
+			keys += "material_type"
+	if(istype(object, /obj/item/stock_parts/power_store/cell))
+		keys += "charge"
+	if(istype(object, /obj/item/card/id))
+		keys += list("assignment", "registered_name")
 	saved_type = strip_salvage(object, saved_type, keys, properties)
 	for(var/key in keys)
-		var/value = object.vars[key]
+		var/value = atom_vars[key]
 		// Always encode direction: an oriented source must survive a round trip.
-		if(saved_type == object.type && key != "dir" && value == initial(object.vars[key]))
+		if(saved_type == object.type && key != "dir" && value == initial(atom_vars[key]))
 			continue
 		if(istext(value))
 			value = ship_save_plain_text(replacetext(value, "\\", ""))
@@ -225,6 +276,10 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 			var/list/atoms = list()
 			if(!(room in owned_areas))
 				atoms = list("/turf/template_noop", "/area/template_noop")
+				if(log_skipped_items)
+					for(var/obj/outside as anything in tile)
+						if(isitem(outside))
+							log_game("SHIP AUTOSAVE SKIP: [outside.type] at ([local_x],[local_y]) is outside the hull's areas.")
 			else
 				if(checkpoint_refuses_terrain(tile))
 					return "Replace the hull's [tile.name] terrain with constructed flooring before saving."
@@ -243,10 +298,28 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 						ports_found++
 						// Rebuild a player port, never an NPC/event-specific port subtype.
 						atoms += "/obj/docking_port/mobile/voidcrew{\n\tdir = [port.dir];\n\tarea_type = [port.area_type];\n\tpreferred_direction = [port.preferred_direction];\n\tport_direction = [port.port_direction]\n\t}"
+					else if(!includes_object(object))
+						if(log_skipped_items && isitem(object))
+							log_game("SHIP AUTOSAVE SKIP: [object.type] at ([local_x],[local_y]) was rejected by the object filter.")
 					else if(includes_object(object))
 						atoms += atom_text(object)
+						// Anything holding items or reagents (crates, grinders, pots) keeps them.
+						capture_contents_tree(object, local_x, local_y)
 				atoms += atom_text(tile)
 				atoms += "[room.type]"
+				if(log_skipped_items || preserve_fixtures)
+					for(var/obj/effect/decal/painted in tile)
+						if(QDELETED(painted))
+							continue
+						var/list/decal_vars = list()
+						decal_vars["dir"] = painted.dir
+						if(painted.pixel_x)
+							decal_vars["pixel_x"] = painted.pixel_x
+						if(painted.pixel_y)
+							decal_vars["pixel_y"] = painted.pixel_y
+						if(painted.color)
+							decal_vars["color"] = "[painted.color]"
+						decals += list(list("x" = local_x, "y" = local_y, "type" = "[painted.type]", "vars" = decal_vars))
 			var/header = "(\n[atoms.Join(",\n")])\n"
 			var/map_key = header_keys[header]
 			if(!map_key)
@@ -323,3 +396,311 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	mark_phase("rooms")
 	. = ..()
 	mark_phase("init_bounds")
+/// Items and reagents held INSIDE something ? a crate, a grinder, a pot ? which the tile grid
+/// cannot express. Stored as a tree per holder and put back after the map has loaded.
+/datum/ship_checkpoint/proc/capture_contents_tree(atom/holder, local_x, local_y)
+	var/list/node = contents_node(holder)
+	if(!node)
+		return
+	node["x"] = local_x
+	node["y"] = local_y
+	node["type"] = "[holder.type]"
+	node["vars"] = holder_state_vars(holder)
+	node["authoritative"] = TRUE
+	container_contents += list(node)
+
+/// One holder and everything inside it, recursively. Null when nothing worth storing is held.
+/// Variables through which machines hold an item without it being one of their contents:
+/// the grinder's beaker, the fryer's basket, the griddle's tray, the analyzer's load.
+GLOBAL_LIST_INIT(checkpoint_holder_vars, list("beaker", "frying", "griddled_objects", "loaded_item", "pan", "used_tray", "oven_tray", "container"))
+
+/// Variables the universal state sweep must never write: geometry, references and display
+/// plumbing that the map loader owns. Everything else that is a plain value is fair game.
+GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
+	"loc", "x", "y", "z", "type", "parent_type", "contents", "vars", "tag",
+	"overlays", "underlays", "vis_contents", "vis_locs", "screen_loc", "screen_x", "screen_y",
+	"transform", "filters", "particles", "image", "verbs", "cursor", "client", "ckey", "key",
+	"mind", "orbiters", "spawned_in", "data", "atom_storage",
+))
+
+/// The variable names an atom type actually has, as an assoc set, built once per type.
+/// vars[name] on a name the type lacks is a runtime error, and rescanning the whole list
+/// for every atom is what made a capture cost a minute of CPU.
+/proc/checkpoint_var_names(atom/object)
+	var/static/list/cache = list()
+	var/type_key = object.type
+	var/list/names = cache[type_key]
+	if(!names)
+		names = list()
+		for(var/name in object.vars)
+			names[name] = TRUE
+		cache[type_key] = names
+	return names
+
+/datum/ship_checkpoint/proc/contents_node(atom/holder)
+	var/list/children = list()
+	var/list/stored = list()
+	for(var/atom/movable/thing as anything in holder.contents)
+		if(!isobj(thing))
+			continue
+		stored |= thing
+		// An object held by something else is recorded even when it holds nothing itself:
+		// an empty pot, a tool with its contents taken out, a drained beaker.
+		var/list/child = contents_node(thing)
+		if(!child)
+			child = list("reagents" = null, "items" = list())
+		child["type"] = "[thing.type]"
+		child["vars"] = holder_state_vars(thing)
+		child["slot"] = "contents"
+		children += list(child)
+	// Machines keep some of what they hold in a variable instead of their contents: the
+	// grinder's beaker, the fryer's basket, the griddle's tray, the analyzer's load. Rather
+	// than guess the variable names, every var is scanned for an item whose loc is the
+	// holder itself, which is exactly "inside this machine and nowhere else".
+	if(isobj(holder) && !isitem(holder))
+		var/list/holder_vars = holder.vars
+		var/list/holder_var_names = checkpoint_var_names(holder)
+		for(var/slot in GLOB.checkpoint_holder_vars)
+			if(!holder_var_names[slot])
+				continue
+			var/value = holder_vars[slot]
+			if(isobj(value))
+				var/obj/held_object = value
+				// Only what this machine actually holds: an item it merely references elsewhere
+				// is not inside it and must not be duplicated into the save.
+				if(held_object.loc != holder || (held_object in stored))
+					continue
+				var/list/child = contents_node(held_object)
+				if(!child)
+					child = list()
+				child["type"] = "[held_object.type]"
+				child["vars"] = holder_state_vars(held_object)
+				child["slot"] = slot
+				stored |= held_object
+				children += list(child)
+			else if(islist(value))
+				var/list/held_list = value
+				for(var/entry_value in held_list.Copy())
+					if(!isobj(entry_value))
+						continue
+					var/obj/entry = entry_value
+					if(entry.loc != holder || (entry in stored))
+						continue
+					var/list/child = contents_node(entry)
+					if(!child)
+						child = list()
+					child["type"] = "[entry.type]"
+					child["vars"] = holder_state_vars(entry)
+					child["slot"] = slot
+					stored |= entry
+					children += list(child)
+	var/list/held_reagents = capture_reagents(holder)
+	if(!length(children) && !length(held_reagents))
+		return null
+	return list(
+		"reagents" = held_reagents,
+		"items" = children,
+	)
+
+/// What a stored holder looks like: facing, offsets, and the state its type carries. Works for
+/// machinery as well as items, so a grinder and a beaker go through the same path.
+/datum/ship_checkpoint/proc/holder_state_vars(atom/movable/holder)
+	var/list/values = list()
+	values["dir"] = holder.dir
+	if(holder.pixel_x)
+		values["pixel_x"] = holder.pixel_x
+	if(holder.pixel_y)
+		values["pixel_y"] = holder.pixel_y
+	if(istype(holder, /obj/item/stack))
+		var/obj/item/stack/stack = holder
+		values["amount"] = stack.amount
+		if(stack.material_type)
+			values["material_type"] = "[stack.material_type]"
+	if(istype(holder, /obj/item/stock_parts/power_store/cell))
+		var/obj/item/stock_parts/power_store/cell = holder
+		values["charge"] = cell.charge
+	if(istype(holder, /obj/item/card/id))
+		var/obj/item/card/id/card = holder
+		values["assignment"] = card.assignment
+		values["registered_name"] = card.registered_name
+	return values
+
+/// The contents of a reagent datum, or null: list(list("type" = text, "volume" = number)).
+/datum/ship_checkpoint/proc/capture_reagents(atom/holder)
+	var/datum/reagents/buffer = holder.reagents
+	if(!istype(buffer) || !length(buffer.reagent_list))
+		return null
+	var/list/out = list()
+	for(var/datum/reagent/reagent as anything in buffer.reagent_list)
+		if(!reagent || !reagent.volume)
+			continue
+		out += list(list("type" = "[reagent.type]", "volume" = reagent.volume))
+	return length(out) ? out : null
+
+/// Finds the object a stored node belongs to: the first atom of that type standing on the tile.
+/datum/ship_checkpoint/proc/find_contents_holder(turf/tile, type_text)
+	var/holder_type = text2path(type_text)
+	if(!ispath(holder_type))
+		return null
+	for(var/atom/thing as anything in tile)
+		if(istype(thing, holder_type))
+			return thing
+	return null
+
+/// Puts the stored contents back, once the loaded map's turfs and machines exist.
+/// Puts the stored contents back, using the loaded port's own bounds. Called from
+/// finish_loaded_copy(), which runs right after the map has been loaded.
+/datum/ship_checkpoint/proc/restore_container_contents_for(obj/docking_port/mobile/voidcrew/port)
+	if(!islist(container_contents) || !length(container_contents) || !port)
+		return
+	var/list/coords = port.return_coords()
+	if(!islist(coords) || length(coords) < 4)
+		log_game("SHIP RESTORE: no usable bounds, [length(container_contents)] node(s) skipped.")
+		return
+	var/min_x = min(coords[1], coords[3])
+	var/min_y = min(coords[2], coords[4])
+	var/placed = 0
+	var/missing = 0
+	var/restored_items = 0
+	for(var/list/node as anything in container_contents)
+		var/turf/tile = locate(min_x + node["x"] - 1, min_y + node["y"] - 1, port.z)
+		if(!tile)
+			missing++
+			continue
+		var/atom/holder = find_contents_holder(tile, node["type"])
+		if(!holder)
+			missing++
+			continue
+		placed++
+		restored_items += restore_node_into(holder, node)
+	var/repainted = 0
+	for(var/list/decal as anything in decals)
+		var/turf/painted_turf = locate(min_x + decal["x"] - 1, min_y + decal["y"] - 1, port.z)
+		var/decal_type = text2path("[decal["type"]]")
+		if(!painted_turf || !ispath(decal_type, /obj/effect/decal))
+			continue
+		var/obj/effect/decal/fresh = new decal_type(painted_turf)
+		var/list/decal_values = decal["vars"]
+		if(islist(decal_values))
+			for(var/decal_key in decal_values)
+				fresh.vars[decal_key] = decal_values[decal_key]
+		repainted++
+	log_game("SHIP RESTORE: [length(container_contents)] node(s): holders found [placed], missing [missing], items put back [restored_items], decals repainted [repainted]/[length(decals)].")
+/// Puts one stored node back into its holder and recurses. Returns how many items it placed.
+/// Empties a holder before its saved contents go back in. The save is authoritative: whatever
+/// the map or a stock routine generated inside it (donuts, medals, machine parts) is either in
+/// the save or was taken out by the crew, so leaving it yields duplicates.
+/datum/ship_checkpoint/proc/clear_holder_contents(atom/holder)
+	// The stove draws its own pot; drop it through the component so nothing dangles.
+	var/datum/component/stove/stove = holder.GetComponent(/datum/component/stove)
+	if(stove?.container)
+		stove.remove_container()
+		QDEL_NULL(stove.container)
+	for(var/atom/movable/old as anything in holder.contents)
+		if(ismob(old))
+			continue
+		qdel(old)
+	// Slot lists the save owns are emptied too.
+	for(var/slot in GLOB.checkpoint_holder_vars)
+		if(!(slot in holder.vars))
+			continue
+		var/value = holder.vars[slot]
+		if(istype(value, /obj/item))
+			qdel(value)
+			holder.vars[slot] = null
+		else if(islist(value))
+			var/list/as_list = value
+			as_list.Cut()
+
+/// Only cargo containers may be wiped before their saved contents go back. A general machine
+/// holds structural parts (SMES cells, terminals, chassis) that the tree does not describe, and
+/// clearing those deletes the ship out from under itself.
+/datum/ship_checkpoint/proc/holder_is_clearable(atom/holder)
+	if(istype(holder, /obj/structure/closet))
+		return TRUE
+	if(istype(holder, /obj/item/storage))
+		return TRUE
+	if(istype(holder, /obj/machinery/oven))
+		return TRUE
+	if(istype(holder, /obj/machinery/microwave))
+		return TRUE
+	return !!holder.atom_storage
+
+/datum/ship_checkpoint/proc/restore_node_into(atom/holder, list/node)
+	var/static/restore_log_lines = 0
+	var/restored = 0
+	if(node["authoritative"] && holder_is_clearable(holder))
+		clear_holder_contents(holder)
+	var/list/reagent_data = node["reagents"]
+	if(islist(reagent_data) && holder.reagents)
+		holder.reagents.clear_reagents()
+		for(var/list/entry as anything in reagent_data)
+			var/reagent_type = text2path("[entry["type"]]")
+			var/volume = entry["volume"]
+			if(ispath(reagent_type, /datum/reagent) && isnum(volume) && volume > 0)
+				holder.reagents.add_reagent(reagent_type, volume)
+	var/list/children = node["items"]
+	if(!islist(children))
+		return restored
+	for(var/list/child as anything in children)
+		var/child_text = child["type"]
+		var/child_type = istext(child_text) ? text2path(child_text) : null
+		if(!ispath(child_type, /obj/item))
+			continue
+		restored++
+		// Machines spawn an empty container of their own on load (the range makes a pot, the
+		// grinder makes a beaker). Reuse that one instead of stacking a second, or the crew
+		// sees the fresh empty copy and thinks nothing was restored.
+		var/obj/item/item
+		// The stove keeps its pot in the component and draws that one, not contents[1].
+		var/datum/component/stove/stove = holder.GetComponent(/datum/component/stove)
+		if(stove?.container && stove.container.type == child_type && !length(stove.container.contents) && !(stove.container.reagents && length(stove.container.reagents.reagent_list)))
+			item = stove.container
+		if(!item)
+			for(var/obj/existing as anything in holder.contents)
+				if(existing.type != child_type)
+					continue
+				if(length(existing.contents))
+					continue
+				if(existing.reagents && length(existing.reagents.reagent_list))
+					continue
+				item = existing
+				break
+		if(!item)
+			item = new child_type(holder)
+		var/list/values = child["vars"]
+		if(islist(values))
+			for(var/key in values)
+				if(!(key in item.vars))
+					continue
+				var/value = values[key]
+				if(key == "material_type" && istext(value))
+					value = text2path(value)
+				item.vars[key] = value
+		// Back into the same place it was held: through the atom's own storage when it has one
+		// (pots, boxes, trays), or its own variable (grinder beaker, fryer basket, analyzer
+		// load). A plain forceMove into a storage-backed item leaves it invisible in the UI.
+		var/placed = FALSE
+		var/datum/storage/holder_storage = holder.atom_storage
+		if(holder_storage)
+			placed = holder_storage.attempt_insert(item, null, TRUE)
+		if(!placed || ismachinery(holder))
+			if(restore_log_lines < 120)
+				restore_log_lines++
+				log_game("SHIP RESTORE PLACE: [item.type] -> [holder.type] slot=[child["slot"]] storage=[holder_storage ? (placed ? "ok" : "refused") : "none"].")
+		var/slot = child["slot"]
+		if(!placed)
+			if(istext(slot) && slot != "contents" && (slot in holder.vars))
+				var/current = holder.vars[slot]
+				if(islist(current))
+					current += item
+					item.forceMove(holder)
+				else
+					holder.vars[slot] = item
+					item.forceMove(holder)
+			else
+				item.forceMove(holder)
+		restored += restore_node_into(item, child)
+	return restored
+
+
