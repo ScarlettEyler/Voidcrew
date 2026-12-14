@@ -1142,6 +1142,10 @@ SUBSYSTEM_DEF(overmap)
  */
 /datum/controller/subsystem/overmap/proc/spawn_initial_ship()
 #ifdef UNIT_TESTS
+	// A full test world loads every hull template for the soak tests, which takes minutes.
+	// A focused test that builds its own hull can opt out with this parameter.
+	if(world.params["test_skip_initial_ships"])
+		return
 	var/list/remaining_templates = subtypesof(/datum/map_template/shuttle/voidcrew)
 	for(var/templates in remaining_templates)
 		// Commissioned/registered hulls are supplied at runtime, not map files.
