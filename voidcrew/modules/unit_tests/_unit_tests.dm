@@ -306,6 +306,7 @@
 #include "voidcrew_ship_orders.dm"
 #include "voidcrew_ship_saves.dm"
 #include "voidcrew_ship_saves_contents.dm"
+#include "voidcrew_ship_saves_players.dm"
 #include "voidcrew_ship_silicons.dm"
 #include "voidcrew_ship_starting_guns.dm"
 #include "voidcrew_ship_turret_targeting.dm"
