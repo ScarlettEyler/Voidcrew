@@ -7,6 +7,16 @@
 /obj/item/wrench/player_test
 	name = "player test wrench"
 
+/datum/status_effect/checkpoint_test
+	id = "checkpoint_test"
+	duration = 60 SECONDS
+
+/datum/antagonist/checkpoint_test
+	name = "Checkpoint Test"
+
+/datum/objective/checkpoint_test
+	explanation_text = "Checkpoint objective"
+
 /datum/unit_test/voidcrew_ship_saves_players/Run()
 	var/mob/living/carbon/human/consistent/human = allocate(/mob/living/carbon/human/consistent, run_loc_floor_bottom_left)
 	TEST_ASSERT_NOTNULL(human.dna, "The test human has no DNA")
@@ -24,6 +34,16 @@
 	var/obj/item/bodypart/chest = human.get_bodypart(BODY_ZONE_CHEST)
 	TEST_ASSERT_NOTNULL(chest, "The test human has no chest")
 	chest.brute_dam = 7
+	apply_saved_player_wounds(chest, list(list("type" = "/datum/wound/blunt/bone/moderate", "severity" = WOUND_SEVERITY_MODERATE)))
+	TEST_ASSERT(length(chest.wounds), "The test wound was not applied")
+	var/datum/scar/test_scar = new()
+	test_scar.limb = chest
+	test_scar.victim = human
+	test_scar.severity = WOUND_SEVERITY_MODERATE
+	test_scar.description = "test scar"
+	test_scar.precise_location = "chest"
+	LAZYADD(chest.scars, test_scar)
+	LAZYADD(human.all_scars, test_scar)
 	var/obj/item/organ/heart = human.get_organ_slot(ORGAN_SLOT_HEART)
 	TEST_ASSERT_NOTNULL(heart, "The test human has no heart")
 	heart.damage = 12
@@ -57,14 +77,46 @@
 	TEST_ASSERT(implant.implant(human, null, TRUE, TRUE), "Could not implant the mindshield")
 	TEST_ASSERT(human.add_quirk(/datum/quirk/freerunning, null, TRUE, FALSE), "Could not add the quirk")
 
+	// Mind state: job, skills, addictions and an antagonist with an objective.
+	if(!human.mind)
+		human.mind = new
+		human.mind.current = human
+	human.mind.set_assigned_role(new /datum/job/assistant())
+	var/skill_type = GLOB.skill_types[1]
+	human.mind.known_skills[skill_type] = list(2, 50)
+	human.mind.addiction_points = list(/datum/addiction/opioids = 12)
+	human.mind.active_addictions = list(/datum/addiction/opioids = 3)
+	var/datum/antagonist/checkpoint_test/checkpoint_antag = human.mind.add_antag_datum(/datum/antagonist/checkpoint_test)
+	TEST_ASSERT_NOTNULL(checkpoint_antag, "Could not give the test human an antagonist datum")
+	var/datum/objective/checkpoint_test/checkpoint_objective = new()
+	checkpoint_objective.owner = human.mind
+	checkpoint_objective.explanation_text = "Checkpoint objective"
+	checkpoint_antag.objectives += checkpoint_objective
+
+	// Body state that is not equipment: a status effect, a brain trauma, cuffs, an internals tank.
+	human.apply_status_effect(/datum/status_effect/checkpoint_test, 60 SECONDS)
+	var/obj/item/organ/brain/test_brain = human.get_organ_slot(ORGAN_SLOT_BRAIN)
+	TEST_ASSERT_NOTNULL(test_brain, "The test human has no brain")
+	test_brain.gain_trauma(new /datum/brain_trauma/mild/concussion())
+	human.handcuffed = new /obj/item/restraints/handcuffs(human)
+	human.internal = new /obj/item/tank/internals/oxygen(human)
+
 	var/datum/ship_checkpoint/checkpoint = new
 	var/list/captured = checkpoint.capture_player_body(human)
 	TEST_ASSERT_NOTNULL(captured, "The player body was not captured")
+	var/list/captured_wounds = null
+	for(var/list/part_entry as anything in captured["bodyparts"])
+		if(part_entry["zone"] == "[BODY_ZONE_CHEST]")
+			captured_wounds = part_entry["wounds"]
+	TEST_ASSERT(islist(captured_wounds) && length(captured_wounds), "The wound was not captured")
 	qdel(checkpoint)
 	var/list/wire = json_decode(json_encode(captured))
 	TEST_ASSERT(islist(wire), "The player body did not survive JSON")
 
 	var/mob/living/carbon/human/consistent/restored = allocate(/mob/living/carbon/human/consistent, run_loc_floor_bottom_left)
+	if(!restored.mind)
+		restored.mind = new
+		restored.mind.current = restored
 	TEST_ASSERT(apply_saved_player_body(restored, wire), "The player body was not applied")
 
 	TEST_ASSERT_EQUAL(restored.name, "Saved Player", "The name was lost")
@@ -80,6 +132,8 @@
 	var/obj/item/bodypart/restored_chest = restored.get_bodypart(BODY_ZONE_CHEST)
 	TEST_ASSERT_NOTNULL(restored_chest, "The restored human has no chest")
 	TEST_ASSERT_EQUAL(restored_chest.brute_dam, 7, "The chest damage was lost")
+	TEST_ASSERT(length(restored_chest.wounds), "The wound was not restored")
+	TEST_ASSERT(length(restored_chest.scars), "The scar was not restored")
 	var/obj/item/organ/restored_heart = restored.get_organ_slot(ORGAN_SLOT_HEART)
 	TEST_ASSERT_NOTNULL(restored_heart, "The restored human has no heart")
 	TEST_ASSERT_EQUAL(restored_heart.damage, 12, "The heart damage was lost")
@@ -104,6 +158,30 @@
 
 	TEST_ASSERT_NOTNULL(locate(/obj/item/implant/mindshield) in restored.implants, "The implant was not restored")
 	TEST_ASSERT(restored.has_quirk(/datum/quirk/freerunning), "The quirk was not restored")
+
+	// Mind state came back with the body.
+	TEST_ASSERT_NOTNULL(restored.mind, "The restored human has no mind")
+	if(restored.mind)
+		TEST_ASSERT_EQUAL(restored.mind.assigned_role?.type, /datum/job/assistant, "The job was not restored")
+		TEST_ASSERT_EQUAL(restored.mind.known_skills[skill_type]?[SKILL_LVL], 2, "The skill level was not restored")
+		TEST_ASSERT_EQUAL(restored.mind.known_skills[skill_type]?[SKILL_EXP], 50, "The skill experience was not restored")
+		TEST_ASSERT_EQUAL(restored.mind.addiction_points[/datum/addiction/opioids], 12, "The addiction points were not restored")
+		TEST_ASSERT_EQUAL(restored.mind.active_addictions[/datum/addiction/opioids], 3, "The active addiction was not restored")
+		TEST_ASSERT_NOTNULL(restored.mind.has_antag_datum(/datum/antagonist/checkpoint_test), "The antagonist datum was not restored")
+		var/datum/antagonist/restored_antag = restored.mind.has_antag_datum(/datum/antagonist/checkpoint_test)
+		TEST_ASSERT(restored_antag && length(restored_antag.objectives), "The antagonist lost its objective")
+
+	// Body state that is not equipment.
+	var/has_test_effect = FALSE
+	for(var/datum/status_effect/effect as anything in restored.status_effects)
+		if(istype(effect, /datum/status_effect/checkpoint_test))
+			has_test_effect = TRUE
+	TEST_ASSERT(has_test_effect, "The status effect was not restored")
+	var/obj/item/organ/brain/restored_brain = restored.get_organ_slot(ORGAN_SLOT_BRAIN)
+	TEST_ASSERT_NOTNULL(restored_brain, "The restored human has no brain")
+	TEST_ASSERT(restored_brain && length(restored_brain.traumas), "The brain trauma was not restored")
+	TEST_ASSERT(istype(restored.handcuffed, /obj/item/restraints/handcuffs), "The handcuffs were not restored")
+	TEST_ASSERT(istype(restored.internal, /obj/item/tank/internals), "The internals tank was not restored")
 
 	// Autosaves written before the PDA slot marker existed still have to register the card.
 	var/list/old_wire = json_decode(json_encode(captured))
@@ -178,3 +256,40 @@
 		node["slot"] = null
 	for(var/list/child as anything in node["items"])
 		checkpoint_test_clear_item_slots(child)
+// A captain who stepped off the hull (a planet, a ruin, a docked site) must still be captured
+// under their own save, without hull coordinates, so the join path can place them on the ship.
+/datum/unit_test/voidcrew_ship_saves_away_player
+
+/datum/unit_test/voidcrew_ship_saves_away_player/Run()
+	var/obj/structure/overmap/ship/source = SSshuttle.create_ship(/datum/map_template/shuttle/voidcrew/box)
+	TEST_ASSERT_NOTNULL(source, "Could not create the hull")
+	var/mob/living/carbon/human/consistent/away = allocate(/mob/living/carbon/human/consistent, run_loc_floor_bottom_left)
+	TEST_ASSERT_NOTNULL(away, "Could not create the away player")
+	away.ckey = "awayplayer"
+	away.name = "Away Player"
+	away.real_name = "Away Player"
+	away.stat = CONSCIOUS
+	GLOB.player_list += away
+
+	var/datum/ship_checkpoint/other_snapshot = new
+	other_snapshot.preserve_fixtures = TRUE
+	TEST_ASSERT_NULL(other_snapshot.capture_hull(source, "another_owner"), "Capture failed")
+	for(var/list/entry as anything in other_snapshot.players)
+		TEST_ASSERT(entry["ckey"] != "awayplayer", "A player outside the hull was captured under somebody else's save")
+
+	var/datum/ship_checkpoint/owned = new
+	owned.preserve_fixtures = TRUE
+	TEST_ASSERT_NULL(owned.capture_hull(source, "awayplayer"), "Owned capture failed")
+	var/list/found = null
+	for(var/list/entry as anything in owned.players)
+		if(entry["ckey"] == "awayplayer")
+			found = entry
+	TEST_ASSERT_NOTNULL(found, "The owner standing outside the hull was not captured")
+	TEST_ASSERT(found["away"], "The away owner was not marked as away")
+	TEST_ASSERT(isnull(found["x"]), "An away owner should not carry hull coordinates")
+
+	GLOB.player_list -= away
+	away.ckey = null
+	qdel(other_snapshot)
+	qdel(owned)
+	qdel(source)

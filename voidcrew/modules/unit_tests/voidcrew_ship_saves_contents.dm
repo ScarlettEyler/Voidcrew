@@ -218,3 +218,50 @@
 			if(decal.pic.icon_state == icon_state && decal.pic.color == color && decal.pic.alpha == alpha)
 				return TRUE
 	return FALSE
+// Round-trip test for mobs kept by the autosave: a living animal and a dead human body.
+// Player-controlled living humans go through the player capture instead, and silicons are
+// deliberately excluded.
+
+/datum/unit_test/voidcrew_ship_saves_mobs
+
+/datum/unit_test/voidcrew_ship_saves_mobs/Run()
+	var/obj/structure/overmap/ship/source = SSshuttle.create_ship(/datum/map_template/shuttle/voidcrew/box)
+	TEST_ASSERT_NOTNULL(source, "Could not create the source hull")
+	var/list/turfs = checkpoint_test_floor_turfs(source, 2)
+	TEST_ASSERT(length(turfs) >= 2, "The source hull does not have two free floor tiles")
+
+	var/mob/living/basic/pet/dog/corgi/corgi = new(turfs[1])
+	TEST_ASSERT_NOTNULL(corgi, "Could not create the test animal")
+	corgi.name = "Checkpoint Corgi"
+
+	var/mob/living/carbon/human/consistent/corpse = allocate(/mob/living/carbon/human/consistent, turfs[2])
+	TEST_ASSERT_NOTNULL(corpse, "Could not create the test body")
+	corpse.name = "Checkpoint Corpse"
+	corpse.real_name = "Checkpoint Corpse"
+	corpse.stat = DEAD
+
+	var/datum/ship_checkpoint/snapshot = new
+	snapshot.preserve_fixtures = TRUE
+	TEST_ASSERT_NULL(snapshot.capture_hull(source, "checkpoint_test"), "Capture failed")
+	TEST_ASSERT(length(snapshot.mobs) >= 2, "The mobs were not captured")
+	var/saved_text = GLOB.ship_saves.encode(snapshot)
+	var/datum/ship_checkpoint/decoded = GLOB.ship_saves.decode(saved_text)
+	TEST_ASSERT_NOTNULL(decoded, "The mob save did not decode")
+	TEST_ASSERT_EQUAL(length(decoded.mobs), length(snapshot.mobs), "A mob was lost in the payload")
+
+	qdel(snapshot)
+	qdel(source)
+
+	var/datum/map_template/shuttle/voidcrew/commissioned/checkpoint/template = new(decoded)
+	template.keep_loaded_items = TRUE
+	var/obj/structure/overmap/ship/copy = SSshuttle.create_ship(template)
+	TEST_ASSERT_NOTNULL(copy, "Could not load the saved hull")
+	sleep(2.5 SECONDS)
+
+	var/mob/living/restored_corgi = checkpoint_test_find(copy, /mob/living/basic/pet/dog/corgi)
+	TEST_ASSERT_NOTNULL(restored_corgi, "The animal was not restored")
+	TEST_ASSERT_EQUAL(restored_corgi.name, "Checkpoint Corgi", "The animal lost its name")
+
+	var/mob/living/restored_corpse = checkpoint_test_find(copy, /mob/living/carbon/human)
+	TEST_ASSERT_NOTNULL(restored_corpse, "The dead body was not restored")
+	TEST_ASSERT_EQUAL(restored_corpse.stat, DEAD, "The restored body is not dead")
