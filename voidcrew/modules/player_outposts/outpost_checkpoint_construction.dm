@@ -375,6 +375,7 @@
 		var/datum/ship_checkpoint/deferred_restore = new
 		deferred_restore.container_contents = snapshot.container_contents?.Copy()
 		deferred_restore.decals = snapshot.decals?.Copy()
+		deferred_restore.mobs = snapshot.mobs?.Copy()
 		addtimer(CALLBACK(deferred_restore, TYPE_PROC_REF(/datum/ship_checkpoint, restore_container_contents_for), port), 2 SECONDS)
 		mark_phase("keep_as_saved")
 		return

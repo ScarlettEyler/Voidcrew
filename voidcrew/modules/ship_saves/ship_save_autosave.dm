@@ -159,6 +159,8 @@ GLOBAL_LIST_EMPTY(autorestore_waiting)
 /mob/dead/new_player
 	/// TRUE once this lobby visit has been queued for an autosave restore.
 	var/autorestore_state = FALSE
+	/// The ckey the autosave row is filed under, when it is not this player's own.
+	var/autorestore_owner = null
 
 /// Checks the table for this player's autosave and queues the restore. Sleeps on the read.
 /mob/dead/new_player/proc/autorestore_queue()
@@ -171,13 +173,49 @@ GLOBAL_LIST_EMPTY(autorestore_waiting)
 	if(!GLOB.ship_save_store.online())
 		return
 	var/list/rows = GLOB.ship_save_store.read_meta(ckey)
-	if(QDELETED(src) || !rows)
+	if(QDELETED(src))
 		return
-	for(var/list/row as anything in rows)
-		if(text2num(row["slot"]) == SHIP_AUTOSAVE_SLOT)
-			GLOB.autorestore_waiting |= src
-			log_game("SHIP AUTOSAVE: [ckey] has a ship waiting, restore queued.")
+	var/owner_ckey = null
+	if(islist(rows))
+		for(var/list/row as anything in rows)
+			if(text2num(row["slot"]) == SHIP_AUTOSAVE_SLOT)
+				owner_ckey = ckey
+				break
+	// The row is filed under whoever captured the hull. A crew mate joining on another key,
+	// or the same player on a fresh guest key, must still find it: first by a saved body with
+	// their ckey, then the newest waiting autosave of the round.
+	if(!owner_ckey)
+		var/list/others = GLOB.ship_save_store.read_autosave_rows()
+		if(QDELETED(src) || !islist(others))
 			return
+		for(var/list/other_row as anything in others)
+			if(QDELETED(src))
+				return
+			var/other_ckey = other_row["ckey"]
+			if(!other_ckey || other_ckey == ckey)
+				continue
+			var/datum/ship_checkpoint/other_snapshot = GLOB.ship_saves.read_save(other_ckey, SHIP_AUTOSAVE_SLOT)
+			if(QDELETED(src))
+				if(other_snapshot && !istext(other_snapshot))
+					qdel(other_snapshot)
+				return
+			if(!islist(other_snapshot))
+				if(other_snapshot && !istext(other_snapshot))
+					qdel(other_snapshot)
+				continue
+			for(var/list/body as anything in other_snapshot.players)
+				if(body["ckey"] == ckey)
+					owner_ckey = other_ckey
+					break
+			qdel(other_snapshot)
+			if(owner_ckey)
+				break
+		if(!owner_ckey && length(others))
+			owner_ckey = others[1]["ckey"]
+	if(owner_ckey)
+		autorestore_owner = owner_ckey
+		GLOB.autorestore_waiting |= src
+		log_game("SHIP AUTOSAVE: [ckey] has a ship waiting ([owner_ckey]'s), restore queued.")
 
 /// Called every second from SSovermap.fire(): launches a queued restore once the round runs.
 /datum/ship_saves/proc/autorestore_process()
@@ -188,7 +226,7 @@ GLOBAL_LIST_EMPTY(autorestore_waiting)
 		if(QDELETED(player) || !player.client || player.client.mob != player)
 			continue
 		// launch() sleeps on the save read, so it cannot run inside this fire().
-		INVOKE_ASYNC(src, PROC_REF(launch), player, SHIP_AUTOSAVE_SLOT, FALSE)
+		INVOKE_ASYNC(src, PROC_REF(launch), player, SHIP_AUTOSAVE_SLOT, FALSE, player.autorestore_owner)
 
 
 

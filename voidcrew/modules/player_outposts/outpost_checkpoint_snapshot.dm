@@ -129,6 +129,8 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/list/decals = list()
 	/// Crew bodies kept for an autosave, one entry per player. See ship_save_players.dm.
 	var/list/players = list()
+	/// Non-silicon living mobs and dead bodies on the hull. See ship_save_mobs.dm.
+	var/list/mobs = list()
 
 /datum/ship_checkpoint/Destroy()
 	outpost = null
@@ -140,6 +142,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	machine_parts = null
 	research = null
 	players = null
+	mobs = null
 	return ..()
 
 /// Ports are handled separately and cannot carry NPC types.
@@ -346,7 +349,8 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	class_name = ship.source_template?.short_name
 	jobs = ship.job_definitions?.Copy()
 	capture_progress(port)
-	capture_players(ship)
+	capture_players(ship, owner_ckey)
+	capture_hull_mobs(ship)
 	saved_at = world.time
 	return null
 
@@ -468,6 +472,7 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		child["type"] = "[thing.type]"
 		child["vars"] = holder_state_vars(thing)
 		child["slot"] = "contents"
+		child["authoritative"] = TRUE
 		children += list(child)
 	// Machines keep some of what they hold in a variable instead of their contents: the
 	// grinder's beaker, the fryer's basket, the griddle's tray, the analyzer's load. Rather
@@ -492,6 +497,7 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 				child["type"] = "[held_object.type]"
 				child["vars"] = holder_state_vars(held_object)
 				child["slot"] = slot
+				child["authoritative"] = TRUE
 				stored |= held_object
 				children += list(child)
 			else if(islist(value))
@@ -508,6 +514,7 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 					child["type"] = "[entry.type]"
 					child["vars"] = holder_state_vars(entry)
 					child["slot"] = slot
+					child["authoritative"] = TRUE
 					stored |= entry
 					children += list(child)
 	var/list/held_reagents = capture_reagents(holder)
@@ -567,14 +574,38 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 /// Puts the stored contents back, using the loaded port's own bounds. Called from
 /// finish_loaded_copy(), which runs right after the map has been loaded.
 /datum/ship_checkpoint/proc/restore_container_contents_for(obj/docking_port/mobile/voidcrew/port)
-	if(!islist(container_contents) || !length(container_contents) || !port)
+	if(!port)
 		return
+	if(!islist(container_contents))
+		container_contents = list()
 	var/list/coords = port.return_coords()
 	if(!islist(coords) || length(coords) < 4)
 		log_game("SHIP RESTORE: no usable bounds, [length(container_contents)] node(s) skipped.")
 		return
 	var/min_x = min(coords[1], coords[3])
 	var/min_y = min(coords[2], coords[4])
+	// Anything the hull stocked itself on load (a quartermaster's card, a full belt, a stocked
+	// box) and that the save does not mention must not survive: the save is authoritative, so
+	// a container with no saved node was empty when captured. The sweep runs before the saved
+	// contents go in, and never touches anything a mob is wearing or holding.
+	var/swept = 0
+	for(var/turf/scan as anything in port.return_turfs())
+		if(!(get_area(scan) in port.shuttle_areas))
+			continue
+		for(var/atom/movable/thing as anything in scan.get_all_contents())
+			if(QDELETED(thing) || !holder_is_clearable(thing))
+				continue
+			var/atom/ancestor = thing.loc
+			var/inside_mob = FALSE
+			while(ancestor && !isturf(ancestor))
+				if(ismob(ancestor))
+					inside_mob = TRUE
+					break
+				ancestor = ancestor.loc
+			if(inside_mob)
+				continue
+			clear_holder_contents(thing)
+			swept++
 	var/placed = 0
 	var/missing = 0
 	var/restored_items = 0
@@ -601,7 +632,8 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 			if("crayon")
 				if(restore_crayon_decal(painted_turf, decal))
 					repainted++
-	log_game("SHIP RESTORE: [length(container_contents)] node(s): holders found [placed], missing [missing], items put back [restored_items], decals repainted [repainted]/[length(decals)].")
+	var/mobs_restored = restore_hull_mobs(port, min_x, min_y)
+	log_game("SHIP RESTORE: [length(container_contents)] node(s): holders found [placed], missing [missing], items put back [restored_items], containers swept [swept], decals repainted [repainted]/[length(decals)], mobs restored [mobs_restored]/[length(mobs)].")
 
 /// The deferred restore finished (or failed); let a waiting autosave launch spawn the player.
 /datum/ship_checkpoint/proc/finish_deferred_restore(obj/docking_port/mobile/voidcrew/port)

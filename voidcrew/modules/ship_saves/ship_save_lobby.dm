@@ -47,6 +47,7 @@
 		var/datum/ship_checkpoint/deferred_restore = new
 		deferred_restore.container_contents = blueprint.container_contents?.Copy()
 		deferred_restore.decals = blueprint.decals?.Copy()
+		deferred_restore.mobs = blueprint.mobs?.Copy()
 		addtimer(CALLBACK(deferred_restore, TYPE_PROC_REF(/datum/ship_checkpoint, finish_deferred_restore), loaded), 2 SECONDS)
 	blueprint.restore_progress(loaded)
 	blueprint = null
@@ -58,7 +59,7 @@
  * this runs here rather than on their mob, which a logout deletes, so nothing stops it before the spend.
  * preset_form_new: the crew-leave answer already given (the dock terminal asks before it calls this); null asks here.
  */
-/datum/ship_saves/proc/launch(mob/dead/new_player/player, slot, preset_form_new = null)
+/datum/ship_saves/proc/launch(mob/dead/new_player/player, slot, preset_form_new = null, restore_owner = null)
 	if(QDELETED(player) || !player.ckey)
 		return
 	if(!SSticker?.IsRoundInProgress())
@@ -74,22 +75,23 @@
 		to_chat(player, span_warning("Your ship is already being prepared. Please wait..."))
 		return
 	var/player_ckey = player.ckey
+	var/save_ckey = restore_owner || player_ckey
 	// The autosave slot is internal: it is not in the player's cache, is not spent on use
 	// and is not denied by the "no such record" checks that read that cache.
 	// Only autosaves exist now: every restore is a running round continuation.
 	var/autosave = TRUE
-	var/denial = autosave ? null : retrieve_denial(player_ckey, slot)
+	var/denial = autosave ? null : retrieve_denial(save_ckey, slot)
 	if(denial)
 		to_chat(player, span_warning(denial))
 		return player.select_ship()
-	if(!begin_retrieval(player_ckey, slot))
+	if(!begin_retrieval(save_ckey, slot))
 		to_chat(player, span_warning("Already under way."))
 		return player.select_ship()
 	player.spawning_ship = TRUE
 
-	var/datum/ship_checkpoint/snapshot = read_save(player_ckey, slot)
+	var/datum/ship_checkpoint/snapshot = read_save(save_ckey, slot)
 	if(istext(snapshot) || QDELETED(player))
-		cancel_retrieval(player_ckey, slot)
+		cancel_retrieval(save_ckey, slot)
 		if(QDELETED(player))
 			if(!istext(snapshot))
 				qdel(snapshot)
@@ -107,7 +109,7 @@
 		form_new = isnull(preset_form_new) ? choose_new_reputation_crew(player) : preset_form_new
 		if(isnull(form_new) || QDELETED(player))
 			qdel(snapshot)
-			cancel_retrieval(player_ckey, slot)
+			cancel_retrieval(save_ckey, slot)
 			if(!QDELETED(player))
 				player.spawning_ship = FALSE
 				player.select_ship()
@@ -117,10 +119,10 @@
 	// The read slept, so the hull this was saved from may be back in service or replaced by now.
 	var/datum/weakref/source = snapshot.source_ship
 	var/obj/structure/overmap/ship/original = source?.resolve()
-	denial = autosave ? (original?.checkpoint_rebuilding ? "Already under way." : null) : (retrieve_denial(player_ckey, slot, allow_busy = TRUE) || (original?.checkpoint_rebuilding ? "Already under way." : null))
+	denial = autosave ? (original?.checkpoint_rebuilding ? "Already under way." : null) : (retrieve_denial(save_ckey, slot, allow_busy = TRUE) || (original?.checkpoint_rebuilding ? "Already under way." : null))
 	if(denial)
 		qdel(snapshot)
-		cancel_retrieval(player_ckey, slot)
+		cancel_retrieval(save_ckey, slot)
 		player.spawning_ship = FALSE
 		to_chat(player, span_warning(denial))
 		return player.select_ship()
@@ -143,7 +145,7 @@
 		if(original)
 			original.checkpoint_rebuilding = FALSE
 		qdel(template)
-		cancel_retrieval(player_ckey, slot)
+		cancel_retrieval(save_ckey, slot)
 		if(QDELETED(player))
 			return
 		player.spawning_ship = FALSE
@@ -165,7 +167,7 @@
 		qdel(target)
 		if(original)
 			original.checkpoint_rebuilding = FALSE
-		cancel_retrieval(player_ckey, slot)
+		cancel_retrieval(save_ckey, slot)
 		if(QDELETED(player))
 			return
 		player.spawning_ship = FALSE
@@ -175,9 +177,9 @@
 	// An autosave is not spent: the row stays behind so another crash can recover the same
 	// checkpoint. finish_autosave_restore() marks it as used for this server only.
 	if(autosave)
-		finish_autosave_restore(player_ckey, slot)
+		finish_autosave_restore(save_ckey, slot)
 	else
-		spend(player_ckey, slot)
+		spend(save_ckey, slot)
 	if(autosave)
 		log_game("[player_ckey] was restored onto [target.name] from the autosave.")
 	else

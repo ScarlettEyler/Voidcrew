@@ -235,6 +235,7 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		"container_contents" = snapshot.container_contents,
 		"decals" = snapshot.decals,
 		"players" = snapshot.players,
+		"mobs" = snapshot.mobs,
 	))
 
 /**
@@ -274,6 +275,8 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		snapshot.decals = data["decals"]
 	if(islist(data["players"]))
 		snapshot.players = data["players"]
+	if(islist(data["mobs"]))
+		snapshot.mobs = data["mobs"]
 	for(var/list/room in data["rooms"])
 		var/room_type = text2path(room["type"])
 		if(!ispath(room_type, /area))
@@ -332,4 +335,3 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 
 #undef SHIP_SAVE_FALLBACK_AREA
 #undef SHIP_SAVE_FALLBACK_TURF
-
