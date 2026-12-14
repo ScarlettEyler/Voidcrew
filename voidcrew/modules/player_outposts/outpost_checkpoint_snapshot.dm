@@ -124,7 +124,8 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/preserve_fixtures = FALSE
 	/// Autosave capture: log items that were skipped, so a missing object can be traced.
 	var/log_skipped_items = FALSE
-	/// Decals painted on the hull's turfs: list(list("x", "y", "type", "vars")).
+	/// Painted floor markings and graffiti kept for an autosave: one entry per decal, with
+	/// "kind" "element" (a turf decal element) or "crayon" (a graffiti object).
 	var/list/decals = list()
 
 /datum/ship_checkpoint/Destroy()
@@ -141,9 +142,9 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 /// Ports are handled separately and cannot carry NPC types.
 /datum/ship_checkpoint/proc/includes_object(obj/object)
 	// Loose items are part of the hull as much as its walls: a restored ship that lost
-	// everything lying on its floor is not the ship the crew left.
-	// Decals are deliberately NOT captured yet: blood and spills were restored onto the
-	// wrong tiles and floated in space, so they stay out until they can be placed properly.
+	// everything lying on its floor is not the ship the crew left. Blood and spills are still
+	// left out: they were restored onto the wrong tiles and floated in space in an early
+	// attempt, so only painted markings and graffiti are kept (see capture_turf_decals()).
 	if(istype(object, /obj/item))
 		if(object.flags_1 & HOLOGRAM_1)
 			return FALSE
@@ -228,6 +229,11 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	saved_type = strip_salvage(object, saved_type, keys, properties)
 	for(var/key in keys)
 		var/value = atom_vars[key]
+		// A rebuilt machine carries keys the plain type does not set (color, req_access,
+		// id_tag). Writing null into the map text makes the reader choke on the entry, so
+		// leave unset values out and let the rebuilt type's own defaults stand.
+		if(isnull(value))
+			continue
 		// Always encode direction: an oriented source must survive a round trip.
 		if(saved_type == object.type && key != "dir" && value == initial(atom_vars[key]))
 			continue
@@ -308,18 +314,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 				atoms += atom_text(tile)
 				atoms += "[room.type]"
 				if(log_skipped_items || preserve_fixtures)
-					for(var/obj/effect/decal/painted in tile)
-						if(QDELETED(painted))
-							continue
-						var/list/decal_vars = list()
-						decal_vars["dir"] = painted.dir
-						if(painted.pixel_x)
-							decal_vars["pixel_x"] = painted.pixel_x
-						if(painted.pixel_y)
-							decal_vars["pixel_y"] = painted.pixel_y
-						if(painted.color)
-							decal_vars["color"] = "[painted.color]"
-						decals += list(list("x" = local_x, "y" = local_y, "type" = "[painted.type]", "vars" = decal_vars))
+					capture_turf_decals(tile, local_x, local_y)
 			var/header = "(\n[atoms.Join(",\n")])\n"
 			var/map_key = header_keys[header]
 			if(!map_key)
@@ -396,15 +391,29 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	mark_phase("rooms")
 	. = ..()
 	mark_phase("init_bounds")
+/// The type a holder is actually rebuilt as. A machine with a circuit board comes back as
+/// the board's plain product, and a stocked emergency closet as the empty ship model, so the
+/// contents tree has to look for that type, not the source subtype.
+/datum/ship_checkpoint/proc/holder_saved_type(atom/holder)
+	if(ismachinery(holder))
+		var/obj/machinery/machine = holder
+		return machine.checkpoint_type()
+	if(istype(holder, /obj/structure/closet/emcloset))
+		return /obj/structure/closet/ship_emergency
+	return holder.type
+
 /// Items and reagents held INSIDE something ? a crate, a grinder, a pot ? which the tile grid
 /// cannot express. Stored as a tree per holder and put back after the map has loaded.
 /datum/ship_checkpoint/proc/capture_contents_tree(atom/holder, local_x, local_y)
 	var/list/node = contents_node(holder)
 	if(!node)
 		return
+	var/holder_type = holder_saved_type(holder)
+	if(!holder_type)
+		return
 	node["x"] = local_x
 	node["y"] = local_y
-	node["type"] = "[holder.type]"
+	node["type"] = "[holder_type]"
 	node["vars"] = holder_state_vars(holder)
 	node["authoritative"] = TRUE
 	container_contents += list(node)
@@ -421,6 +430,9 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 	"overlays", "underlays", "vis_contents", "vis_locs", "screen_loc", "screen_x", "screen_y",
 	"transform", "filters", "particles", "image", "verbs", "cursor", "client", "ckey", "key",
 	"mind", "orbiters", "spawned_in", "data", "atom_storage",
+	// Bookkeeping the map loader owns. Saving INITIALIZED_1 back into a map header makes
+	// the reader treat the atom as already set up, and it never reaches its turf.
+	"flags", "flags_1", "datum_flags",
 ))
 
 /// The variable names an atom type actually has, as an assoc set, built once per type.
@@ -576,16 +588,124 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 	var/repainted = 0
 	for(var/list/decal as anything in decals)
 		var/turf/painted_turf = locate(min_x + decal["x"] - 1, min_y + decal["y"] - 1, port.z)
-		var/decal_type = text2path("[decal["type"]]")
-		if(!painted_turf || !ispath(decal_type, /obj/effect/decal))
+		if(!painted_turf)
 			continue
-		var/obj/effect/decal/fresh = new decal_type(painted_turf)
-		var/list/decal_values = decal["vars"]
-		if(islist(decal_values))
-			for(var/decal_key in decal_values)
-				fresh.vars[decal_key] = decal_values[decal_key]
-		repainted++
+		switch(decal["kind"])
+			if("element")
+				if(restore_element_decal(painted_turf, decal))
+					repainted++
+			if("crayon")
+				if(restore_crayon_decal(painted_turf, decal))
+					repainted++
 	log_game("SHIP RESTORE: [length(container_contents)] node(s): holders found [placed], missing [missing], items put back [restored_items], decals repainted [repainted]/[length(decals)].")
+
+/// Records the floor markings painted on this turf and any graffiti standing on it.
+/// Floor markings are elements on the turf, not objects in its contents, so the ordinary
+/// object sweep never sees them. Only the decal painter's set is kept: blood and spills are
+/// deliberately left out until they can be placed back reliably.
+/datum/ship_checkpoint/proc/capture_turf_decals(turf/tile, local_x, local_y)
+	var/list/applied = list()
+	SEND_SIGNAL(tile, COMSIG_ATOM_GET_DECALS, applied)
+	for(var/datum/element/decal/decal as anything in applied)
+		if(QDELETED(decal) || !decal.pic)
+			continue
+		if("[decal.pic.icon]" != "icons/turf/decals.dmi")
+			continue
+		var/list/entry = list(
+			"x" = local_x,
+			"y" = local_y,
+			"kind" = "element",
+			"icon_state" = "[decal.base_icon_state]",
+			"dir" = decal.pic.dir,
+			"alpha" = decal.pic.alpha,
+			"plane" = decal.pic.plane,
+			"layer" = decal.pic.layer,
+		)
+		if(decal.pic.color)
+			entry["color"] = "[decal.pic.color]"
+		if(decal.description)
+			entry["desc"] = "[decal.description]"
+		decals += list(entry)
+	for(var/atom/thing as anything in tile)
+		if(!istype(thing, /obj/effect/decal/cleanable/crayon))
+			continue
+		var/obj/effect/decal/cleanable/crayon/graffiti = thing
+		if(QDELETED(graffiti))
+			continue
+		var/list/entry = list(
+			"x" = local_x,
+			"y" = local_y,
+			"kind" = "crayon",
+			"type" = "[graffiti.type]",
+			"icon_state" = "[graffiti.icon_state]",
+			"dir" = graffiti.dir,
+			"pixel_x" = graffiti.pixel_x,
+			"pixel_y" = graffiti.pixel_y,
+			"paint_colour" = "[graffiti.paint_colour]",
+			"rotation" = graffiti.rotation,
+			"name" = "[graffiti.name]",
+		)
+		if(graffiti.color)
+			entry["color"] = "[graffiti.color]"
+		if(graffiti.desc)
+			entry["desc"] = "[graffiti.desc]"
+		decals += list(entry)
+
+/// Puts one painted floor marking back. A mapping decal already on the tile is not doubled:
+/// the map loader restores mapped markings, and only crew-applied ones are missing.
+/datum/ship_checkpoint/proc/restore_element_decal(turf/tile, list/decal)
+	var/icon_state = decal["icon_state"]
+	if(!istext(icon_state) || !length(icon_state))
+		return FALSE
+	var/list/existing = list()
+	SEND_SIGNAL(tile, COMSIG_ATOM_GET_DECALS, existing)
+	for(var/datum/element/decal/present as anything in existing)
+		if(!present.pic || ("[present.pic.icon]" != "icons/turf/decals.dmi"))
+			continue
+		if(present.base_icon_state != icon_state || present.pic.dir != decal["dir"] || present.pic.alpha != decal["alpha"])
+			continue
+		if("[present.pic.color]" == "[decal["color"]]")
+			return FALSE
+	tile.AddElement(/datum/element/decal, \
+		_icon = 'icons/turf/decals.dmi', \
+		_icon_state = icon_state, \
+		_dir = decal["dir"], \
+		_plane = decal["plane"], \
+		_layer = decal["layer"], \
+		_alpha = decal["alpha"], \
+		_color = decal["color"], \
+		_cleanable = FALSE, \
+		_description = decal["desc"])
+	return TRUE
+
+/// Puts one piece of graffiti back. The crayon decal is an object, so its own type is
+/// instantiated and the appearance it was saved with is reapplied.
+/datum/ship_checkpoint/proc/restore_crayon_decal(turf/tile, list/decal)
+	var/decal_type = text2path("[decal["type"]]")
+	if(!ispath(decal_type, /obj/effect/decal/cleanable/crayon))
+		return FALSE
+	var/obj/effect/decal/cleanable/crayon/fresh = new decal_type(tile)
+	if(istext(decal["icon_state"]))
+		fresh.icon_state = decal["icon_state"]
+	if(isnum(decal["dir"]))
+		fresh.dir = decal["dir"]
+	if(isnum(decal["pixel_x"]))
+		fresh.pixel_x = decal["pixel_x"]
+	if(isnum(decal["pixel_y"]))
+		fresh.pixel_y = decal["pixel_y"]
+	if(istext(decal["name"]))
+		fresh.name = decal["name"]
+	if(istext(decal["desc"]))
+		fresh.desc = decal["desc"]
+	if(istext(decal["paint_colour"]))
+		fresh.paint_colour = decal["paint_colour"]
+	if(isnum(decal["rotation"]))
+		fresh.rotation = decal["rotation"]
+	if(istext(decal["color"]))
+		fresh.color = decal["color"]
+	fresh.update_appearance(UPDATE_ICON_STATE|UPDATE_OVERLAYS)
+	return TRUE
+
 /// Puts one stored node back into its holder and recurses. Returns how many items it placed.
 /// Empties a holder before its saved contents go back in. The save is authoritative: whatever
 /// the map or a stock routine generated inside it (donuts, medals, machine parts) is either in
@@ -598,6 +718,10 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		QDEL_NULL(stove.container)
 	for(var/atom/movable/old as anything in holder.contents)
 		if(ismob(old))
+			continue
+		// A machine's own board, stock parts and radio are its structure, not cargo. Deleting
+		// them leaves the machine dark and, for some types, tears the machine itself down.
+		if(ismachinery(holder) && isitem(old) && checkpoint_is_machine_fitting(old))
 			continue
 		qdel(old)
 	// Slot lists the save owns are emptied too.
