@@ -19,6 +19,10 @@ GLOBAL_DATUM_INIT(ship_saves, /datum/ship_saves, new)
 	var/list/live_sources = list()
 	/// slot_key() -> weakref to the crew record of the ship a save made this round came from, so loading it restores that crew.
 	var/list/live_crews = list()
+	/// ckey -> TRUE once this server has handed that player their autosave. The row itself is kept,
+	/// so a second crash recovers from the same checkpoint; this only stops a duplicate restore
+	/// while the same server is still running.
+	var/list/restored_autosaves = list()
 
 /// The player's cached rows, or null if they aren't loaded. This is the only read ui_data may use.
 /datum/ship_saves/proc/saves_for(ckey)
@@ -222,6 +226,15 @@ GLOBAL_DATUM_INIT(ship_saves, /datum/ship_saves, new)
 	snapshot.source_ship = live_sources[slot_key(ckey, slot)]
 	snapshot.crew_record_ref = live_crews[slot_key(ckey, slot)]
 	return snapshot
+
+/// The autosave has been handed out. Unlike spend(), the row is not deleted: a second crash
+/// must be able to recover the same checkpoint. Only this server's in-memory claim is kept.
+/datum/ship_saves/proc/finish_autosave_restore(ckey, slot)
+	SHOULD_NOT_SLEEP(TRUE)
+	ckey = ckey(ckey)
+	retrievals -= slot_key(ckey, slot)
+	restored_autosaves[ckey] = TRUE
+	new_load_ticket(ckey)
 
 /// The save has been used. It leaves the cache now and the table in the background, because a console
 /// build calls this mid-placement and must not sleep. The slot stays locked until the delete is done,

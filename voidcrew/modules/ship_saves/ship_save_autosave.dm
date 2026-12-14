@@ -166,6 +166,8 @@ GLOBAL_LIST_EMPTY(autorestore_waiting)
 	if(QDELETED(src) || !ckey || autorestore_state)
 		return
 	autorestore_state = TRUE
+	if(GLOB.ship_saves.restored_autosaves[ckey])
+		return
 	if(!GLOB.ship_save_store.online())
 		return
 	var/list/rows = GLOB.ship_save_store.read_meta(ckey)

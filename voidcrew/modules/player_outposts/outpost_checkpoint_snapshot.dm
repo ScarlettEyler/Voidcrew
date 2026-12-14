@@ -127,6 +127,8 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	/// Painted floor markings and graffiti kept for an autosave: one entry per decal, with
 	/// "kind" "element" (a turf decal element) or "crayon" (a graffiti object).
 	var/list/decals = list()
+	/// Crew bodies kept for an autosave, one entry per player. See ship_save_players.dm.
+	var/list/players = list()
 
 /datum/ship_checkpoint/Destroy()
 	outpost = null
@@ -137,6 +139,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	jobs = null
 	machine_parts = null
 	research = null
+	players = null
 	return ..()
 
 /// Ports are handled separately and cannot carry NPC types.
@@ -343,6 +346,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	class_name = ship.source_template?.short_name
 	jobs = ship.job_definitions?.Copy()
 	capture_progress(port)
+	capture_players(ship)
 	saved_at = world.time
 	return null
 
@@ -598,6 +602,12 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 				if(restore_crayon_decal(painted_turf, decal))
 					repainted++
 	log_game("SHIP RESTORE: [length(container_contents)] node(s): holders found [placed], missing [missing], items put back [restored_items], decals repainted [repainted]/[length(decals)].")
+
+/// The deferred restore finished (or failed); let a waiting autosave launch spawn the player.
+/datum/ship_checkpoint/proc/finish_deferred_restore(obj/docking_port/mobile/voidcrew/port)
+	restore_container_contents_for(port)
+	if(!QDELETED(port))
+		port.contents_restore_pending = FALSE
 
 /// Records the floor markings painted on this turf and any graffiti standing on it.
 /// Floor markings are elements on the turf, not objects in its contents, so the ordinary

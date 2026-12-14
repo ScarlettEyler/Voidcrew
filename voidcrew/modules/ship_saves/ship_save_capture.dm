@@ -234,6 +234,7 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		"funds" = snapshot.carried_funds,
 		"container_contents" = snapshot.container_contents,
 		"decals" = snapshot.decals,
+		"players" = snapshot.players,
 	))
 
 /**
@@ -271,6 +272,8 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		snapshot.container_contents = data["container_contents"]
 	if(islist(data["decals"]))
 		snapshot.decals = data["decals"]
+	if(islist(data["players"]))
+		snapshot.players = data["players"]
 	for(var/list/room in data["rooms"])
 		var/room_type = text2path(room["type"])
 		if(!ispath(room_type, /area))

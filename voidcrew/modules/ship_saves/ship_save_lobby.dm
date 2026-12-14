@@ -43,10 +43,11 @@
 	// The timer must NOT hold the save datum: launch() deletes it right after loading, and a
 	// callback on a deleted datum is silently skipped. A detached copy carries the tree.
 	if(blueprint)
+		loaded.contents_restore_pending = TRUE
 		var/datum/ship_checkpoint/deferred_restore = new
 		deferred_restore.container_contents = blueprint.container_contents?.Copy()
 		deferred_restore.decals = blueprint.decals?.Copy()
-		addtimer(CALLBACK(deferred_restore, TYPE_PROC_REF(/datum/ship_checkpoint, restore_container_contents_for), loaded), 2 SECONDS)
+		addtimer(CALLBACK(deferred_restore, TYPE_PROC_REF(/datum/ship_checkpoint, finish_deferred_restore), loaded), 2 SECONDS)
 	blueprint.restore_progress(loaded)
 	blueprint = null
 
@@ -134,6 +135,8 @@
 	original = null
 	var/carried_funds = snapshot.carried_funds
 	var/obj/structure/overmap/ship/target = SSshuttle.create_ship(template)
+	if(istype(target) && length(snapshot.players))
+		target.saved_player_bodies = snapshot.players.Copy()
 	qdel(snapshot)
 	original = source?.resolve()
 	if(!istype(target))
@@ -169,9 +172,12 @@
 		return player.select_ship()
 
 	// The ship exists now, whether or not its captain stayed to board it. Left, they can join it from the menu.
-	// An autosave is spent like a manual save: one restore per checkpoint, which is what keeps a
-	// stocked hull from being duplicated every time the server restarts.
-	spend(player_ckey, slot)
+	// An autosave is not spent: the row stays behind so another crash can recover the same
+	// checkpoint. finish_autosave_restore() marks it as used for this server only.
+	if(autosave)
+		finish_autosave_restore(player_ckey, slot)
+	else
+		spend(player_ckey, slot)
 	if(autosave)
 		log_game("[player_ckey] was restored onto [target.name] from the autosave.")
 	else
@@ -187,6 +193,16 @@
 	target.password_cleared_ckeys[player_ckey] = TRUE
 	if(QDELETED(player))
 		return
+	// The hull refills closets, machines and pots two seconds after load, once machine init
+	// has settled. Do not hand the player a ship whose kitchen is still stripped.
+	if(target.shuttle?.contents_restore_pending)
+		var/deadline = world.time + 15 SECONDS
+		while(!QDELETED(target) && target.shuttle?.contents_restore_pending && !QDELETED(player) && world.time < deadline)
+			sleep(2)
+		if(QDELETED(player) || QDELETED(target))
+			return
+		if(target.shuttle?.contents_restore_pending)
+			log_game("SHIP RESTORE: contents still pending for [target.name]; spawning the player anyway.")
 	ship_metric_purchased(target, player)
 	if(!player.AttemptSpawnOnShip(target.job_slots[1], target))
 		if(QDELETED(player))
