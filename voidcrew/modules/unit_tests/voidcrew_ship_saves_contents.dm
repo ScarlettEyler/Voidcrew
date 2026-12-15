@@ -227,8 +227,8 @@
 /datum/unit_test/voidcrew_ship_saves_mobs/Run()
 	var/obj/structure/overmap/ship/source = SSshuttle.create_ship(/datum/map_template/shuttle/voidcrew/box)
 	TEST_ASSERT_NOTNULL(source, "Could not create the source hull")
-	var/list/turfs = checkpoint_test_floor_turfs(source, 2)
-	TEST_ASSERT(length(turfs) >= 2, "The source hull does not have two free floor tiles")
+	var/list/turfs = checkpoint_test_floor_turfs(source, 4)
+	TEST_ASSERT(length(turfs) >= 4, "The source hull does not have four free floor tiles")
 
 	var/mob/living/basic/pet/dog/corgi/corgi = new(turfs[1])
 	TEST_ASSERT_NOTNULL(corgi, "Could not create the test animal")
@@ -240,10 +240,22 @@
 	corpse.real_name = "Checkpoint Corpse"
 	corpse.stat = DEAD
 
+	var/mob/living/basic/cow/dead_cow = new(turfs[3])
+	TEST_ASSERT_NOTNULL(dead_cow, "Could not create the test cow")
+	dead_cow.name = "Checkpoint Cow"
+	dead_cow.death()
+	var/dead_cow_icon = dead_cow.icon_state
+
+	var/mob/living/carbon/human/species/monkey/dead_monkey = new(turfs[4])
+	TEST_ASSERT_NOTNULL(dead_monkey, "Could not create the test monkey")
+	dead_monkey.name = "Checkpoint Monkey"
+	dead_monkey.real_name = "Checkpoint Monkey"
+	dead_monkey.death()
+
 	var/datum/ship_checkpoint/snapshot = new
 	snapshot.preserve_fixtures = TRUE
 	TEST_ASSERT_NULL(snapshot.capture_hull(source, "checkpoint_test"), "Capture failed")
-	TEST_ASSERT(length(snapshot.mobs) >= 2, "The mobs were not captured")
+	TEST_ASSERT(length(snapshot.mobs) >= 4, "The mobs were not captured")
 	var/saved_text = GLOB.ship_saves.encode(snapshot)
 	var/datum/ship_checkpoint/decoded = GLOB.ship_saves.decode(saved_text)
 	TEST_ASSERT_NOTNULL(decoded, "The mob save did not decode")
@@ -262,9 +274,19 @@
 	TEST_ASSERT_NOTNULL(restored_corgi, "The animal was not restored")
 	TEST_ASSERT_EQUAL(restored_corgi.name, "Checkpoint Corgi", "The animal lost its name")
 
-	var/mob/living/restored_corpse = checkpoint_test_find(copy, /mob/living/carbon/human)
+	var/mob/living/restored_corpse = checkpoint_test_find_named(copy, /mob/living/carbon/human, "Checkpoint Corpse")
 	TEST_ASSERT_NOTNULL(restored_corpse, "The dead body was not restored")
 	TEST_ASSERT_EQUAL(restored_corpse.stat, DEAD, "The restored body is not dead")
+
+	var/mob/living/basic/cow/restored_cow = checkpoint_test_find_named(copy, /mob/living/basic/cow, "Checkpoint Cow")
+	TEST_ASSERT_NOTNULL(restored_cow, "The dead cow was not restored")
+	TEST_ASSERT_EQUAL(restored_cow.stat, DEAD, "The restored cow is alive")
+	TEST_ASSERT_EQUAL(restored_cow.icon_state, dead_cow_icon, "The restored cow has its living sprite")
+
+	var/mob/living/carbon/human/species/monkey/restored_monkey = checkpoint_test_find_named(copy, /mob/living/carbon/human/species/monkey, "Checkpoint Monkey")
+	TEST_ASSERT_NOTNULL(restored_monkey, "The dead monkey was not restored as a monkey")
+	TEST_ASSERT_EQUAL(restored_monkey.stat, DEAD, "The restored monkey is alive")
+	TEST_ASSERT_EQUAL(restored_monkey.dna?.species?.type, /datum/species/monkey, "The restored monkey changed species")
 
 // Round-trip test for the holders the older contents test never touched: a locker's
 // contents, a pot on a stove with a tray and food, a planted hydroponics tray, an item
