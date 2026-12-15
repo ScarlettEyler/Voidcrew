@@ -61,10 +61,15 @@ GLOBAL_LIST_INIT(ship_save_kept_power_parts, typecacheof(list(
 				break
 	return initial(default_type.maxcharge)
 
+/// Whether this server is serving the techweb on the disk currently installed in it.
+/obj/machinery/rnd/server/ship/proc/saved_research_available()
+	SHOULD_NOT_SLEEP(TRUE)
+	return !QDELETED(source_code_hdd) && source_code_hdd.loc == src && stored_research == source_code_hdd.stored_research
+
 /// Researched nodes a fresh web doesn't start with, if this server's disk is really installed. Else 0.
 /obj/machinery/rnd/server/ship/proc/saved_research_count()
 	SHOULD_NOT_SLEEP(TRUE)
-	if(QDELETED(source_code_hdd) || source_code_hdd.loc != src || stored_research != source_code_hdd.stored_research)
+	if(!saved_research_available())
 		return 0
 	. = 0
 	for(var/node_id in stored_research.researched_nodes)
@@ -94,7 +99,9 @@ GLOBAL_LIST_INIT(ship_save_kept_power_parts, typecacheof(list(
 	SHOULD_NOT_SLEEP(TRUE)
 	var/list/parts = list()
 	var/obj/machinery/rnd/server/ship/best_server
-	var/best_count = 0
+	var/best_nodes = -1
+	var/best_experiments = -1
+	var/best_points = -1
 	var/list/rooms_here = list()
 	for(var/area/room as anything in hull_owned_areas(port))
 		rooms_here[room] = TRUE
@@ -114,10 +121,21 @@ GLOBAL_LIST_INIT(ship_save_kept_power_parts, typecacheof(list(
 					parts[key] += list(part_paths)
 			if(istype(machine, /obj/machinery/rnd/server/ship))
 				var/obj/machinery/rnd/server/ship/server = machine
+				if(!server.saved_research_available())
+					continue
+				var/datum/techweb/web = server.stored_research
 				var/count = server.saved_research_count()
-				if(count > best_count)
-					best_count = count
+				var/experiment_count = length(web.completed_experiments)
+				var/point_total = 0
+				for(var/point_type in web.research_points)
+					var/point_amount = web.research_points[point_type]
+					if(isnum(point_amount))
+						point_total += point_amount
+				if(!best_server || count > best_nodes || (count == best_nodes && (experiment_count > best_experiments || (experiment_count == best_experiments && point_total > best_points))))
 					best_server = server
+					best_nodes = count
+					best_experiments = experiment_count
+					best_points = point_total
 	return list("parts" = parts, "research" = best_server ? ship_save_read_research(best_server, port, src) : null)
 
 /proc/ship_save_read_research(obj/machinery/rnd/server/ship/server, obj/docking_port/mobile/port, datum/ship_checkpoint/snapshot)
@@ -130,11 +148,17 @@ GLOBAL_LIST_INIT(ship_save_kept_power_parts, typecacheof(list(
 	var/list/experiments = list()
 	for(var/experiment_type in web.completed_experiments)
 		experiments += "[experiment_type]"
+	var/list/points = list()
+	for(var/point_type in web.research_points)
+		var/point_amount = web.research_points[point_type]
+		if((point_type in SSresearch.point_types) && isnum(point_amount))
+			points[point_type] = point_amount
 	return list(
 		"x" = server.x - port.x + snapshot.port_x,
 		"y" = server.y - port.y + snapshot.port_y,
 		"nodes" = nodes,
 		"experiments" = experiments,
+		"points" = points,
 	)
 
 /// Takes down what read_progress() sees, and remembers it for progress_changed().
@@ -247,6 +271,13 @@ GLOBAL_LIST_INIT(ship_save_kept_power_parts, typecacheof(list(
 			continue
 		web.hidden_nodes -= node_id
 		web.research_node(node, TRUE, FALSE, FALSE)
+	var/list/saved_points = saved["points"]
+	if(islist(saved_points))
+		web.research_points = list()
+		for(var/point_type in saved_points)
+			var/point_amount = saved_points[point_type]
+			if((point_type in SSresearch.point_types) && isnum(point_amount) && point_amount > 0)
+				web.research_points[point_type] = point_amount
 
 /**
  * Once a loaded hull has its crew and its place: its machines get the links they had to be multitooled to,
