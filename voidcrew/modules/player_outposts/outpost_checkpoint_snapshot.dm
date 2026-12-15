@@ -131,6 +131,12 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/list/players = list()
 	/// Non-silicon living mobs and dead bodies on the hull. See ship_save_mobs.dm.
 	var/list/mobs = list()
+	/// Bank account records owned by the ship and its saved crew/cards. See ship_save_accounts.dm.
+	var/list/accounts = list()
+	/// Prefix for the account keys generated while this snapshot is captured.
+	var/account_key_prefix
+	/// The source ship's account during capture, so card references identify it as the ship account.
+	var/datum/bank_account/ship_account_ref
 
 /datum/ship_checkpoint/Destroy()
 	outpost = null
@@ -143,6 +149,8 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	research = null
 	players = null
 	mobs = null
+	accounts = null
+	ship_account_ref = null
 	return ..()
 
 /// Ports are handled separately and cannot carry NPC types.
@@ -273,6 +281,9 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 		return "This hull is too large for a ship bay."
 	port_x = port.x - min_x + 1
 	port_y = port.y - min_y + 1
+	if(preserve_fixtures)
+		ship_account_ref = ship.ship_account
+		capture_checkpoint_account(ship.ship_account, TRUE)
 	var/list/owned_areas = hull_owned_areas(port)
 	var/list/area_ids = list()
 	var/list/headers = list()
@@ -351,6 +362,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	capture_progress(port)
 	capture_players(ship, owner_ckey)
 	capture_hull_mobs(ship)
+	ship_account_ref = null
 	saved_at = world.time
 	return null
 
@@ -518,12 +530,22 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 					stored |= entry
 					children += list(child)
 	var/list/held_reagents = capture_reagents(holder)
-	if(!length(children) && !length(held_reagents))
+	var/list/held_resources = preserve_fixtures ? checkpoint_capture_material_resources(holder) : null
+	var/card_account_key
+	if(istype(holder, /obj/item/card/id))
+		var/obj/item/card/id/card = holder
+		card_account_key = capture_checkpoint_card_account(card)
+	if(!length(children) && !length(held_reagents) && isnull(held_resources) && isnull(card_account_key))
 		return null
-	return list(
+	var/list/node = list(
 		"reagents" = held_reagents,
 		"items" = children,
 	)
+	if(!isnull(held_resources))
+		node["resources"] = held_resources
+	if(card_account_key)
+		node["account"] = card_account_key
+	return node
 
 /// What a stored holder looks like: facing, offsets, and the state its type carries. Works for
 /// machinery as well as items, so a grinder and a beaker go through the same path.
@@ -795,6 +817,7 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 /datum/ship_checkpoint/proc/restore_node_into(atom/holder, list/node)
 	var/static/restore_log_lines = 0
 	var/restored = 0
+	checkpoint_restore_card_account(holder, node)
 	if(node["authoritative"] && holder_is_clearable(holder))
 		clear_holder_contents(holder)
 	var/list/reagent_data = node["reagents"]
@@ -805,6 +828,8 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 			var/volume = entry["volume"]
 			if(ispath(reagent_type, /datum/reagent) && isnum(volume) && volume > 0)
 				holder.reagents.add_reagent(reagent_type, volume)
+	if(islist(node["resources"]))
+		checkpoint_restore_material_resources(holder, node["resources"])
 	var/list/children = node["items"]
 	if(!islist(children))
 		return restored

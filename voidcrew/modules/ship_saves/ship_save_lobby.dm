@@ -136,6 +136,7 @@
 	// Not holding the old hull while this waits: it can be deleted in the meantime.
 	original = null
 	var/carried_funds = snapshot.carried_funds
+	var/list/saved_accounts = snapshot.accounts?.Copy()
 	var/obj/structure/overmap/ship/target = SSshuttle.create_ship(template)
 	if(istype(target) && length(snapshot.players))
 		target.saved_player_bodies = snapshot.players.Copy()
@@ -189,6 +190,10 @@
 		var/balance = original.retire_replaced_hull()
 		if(balance > 0)
 			target.ship_account.adjust_money(balance, "Recovered ship account")
+	if(autosave && length(saved_accounts))
+		// With a live source hull its current balance is authoritative; without one the saved
+		// ship balance is the only record left. Personal accounts are restored either way.
+		checkpoint_restore_accounts(target, saved_accounts, !original)
 	if(carried_funds > 0)
 		target.ship_account.adjust_money(carried_funds, "Saved funds")
 	target.settle_saved_research()

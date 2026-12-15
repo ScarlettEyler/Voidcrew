@@ -37,6 +37,7 @@ GLOBAL_LIST_INIT(checkpoint_player_item_skip_vars, list(
 	"overlays", "underlays", "vis_contents", "vis_locs", "screen_loc", "screen_x", "screen_y",
 	"transform", "filters", "particles", "image", "verbs", "cursor", "client", "ckey", "key",
 	"mind", "orbiters", "spawned_in", "data", "atom_storage", "reagents",
+	"_datum_components", "_listen_lookup", "_signal_procs", "_status_traits",
 	"flags", "flags_1", "datum_flags", "item_flags", "layer", "plane",
 	"pixel_step_size", "animate_movement", "override", "base_pixel_x", "base_pixel_y",
 	"spatial_grid_key", "appearance_power_state",
@@ -134,6 +135,15 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 		data["reagents"] = reagents_data
 	if(human.mind?.assigned_role)
 		data["job"] = "[human.mind.assigned_role.type]"
+	if(human.account_id)
+		var/datum/bank_account/personal = SSeconomy.bank_accounts_by_id["[human.account_id]"]
+		if(personal)
+			capture_checkpoint_account(personal)
+	var/datum/bank_account/active_account = human.get_bank_account()
+	if(active_account)
+		var/account_key = capture_checkpoint_account(active_account)
+		if(account_key)
+			data["bank_key"] = account_key
 	return data
 
 /datum/ship_checkpoint/proc/capture_player_dna(mob/living/carbon/human/human)
@@ -248,6 +258,14 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 	var/list/reagents_data = capture_reagents(item)
 	if(reagents_data)
 		node["reagents"] = reagents_data
+	var/list/resources = checkpoint_capture_material_resources(item)
+	if(!isnull(resources))
+		node["resources"] = resources
+	if(istype(item, /obj/item/card/id))
+		var/obj/item/card/id/card = item
+		var/account_key = capture_checkpoint_card_account(card)
+		if(account_key)
+			node["account"] = account_key
 	var/list/children = list()
 	for(var/atom/movable/thing as anything in item.contents)
 		if(!istype(thing, /obj/item))
@@ -322,6 +340,8 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 			var/volume = reagent_entry["volume"]
 			if(ispath(reagent_type, /datum/reagent) && isnum(volume) && volume > 0)
 				item.reagents.add_reagent(reagent_type, volume)
+	checkpoint_restore_material_resources(item, node["resources"])
+	checkpoint_restore_card_account(item, node)
 	var/list/children = node["items"]
 	// The fresh item may have stocked itself on creation (a full belt, a boxed kit). The saved
 	// tree is the truth: wipe what Initialize filled in before the saved contents go back,
@@ -379,8 +399,21 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 		if(!islist(entry) || entry["ckey"] != player_ckey)
 			continue
 		bodies -= list(entry)
+		var/datum/bank_account/fresh_account
+		if(human.account_id)
+			fresh_account = SSeconomy.bank_accounts_by_id["[human.account_id]"]
 		if(!apply_saved_player_body(human, entry))
 			return FALSE
+		// The role outfit created a new personal account for the fresh body. The restored
+		// identity keeps its saved account instead; an orphan starting balance must not linger.
+		if(fresh_account && !QDELETED(fresh_account) && fresh_account != ship.ship_account && fresh_account.account_id != entry["account_id"])
+			qdel(fresh_account)
+		var/account_key = entry["bank_key"]
+		if(istext(account_key))
+			var/datum/weakref/account_ref = GLOB.checkpoint_restored_accounts[account_key]
+			var/datum/bank_account/active_account = account_ref?.resolve()
+			if(!QDELETED(active_account) && active_account.account_id)
+				human.account_id = active_account.account_id
 		checkpoint_place_saved_player(human, ship, entry)
 		return TRUE
 	return FALSE

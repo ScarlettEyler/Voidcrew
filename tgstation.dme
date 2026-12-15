@@ -7845,6 +7845,8 @@
 #include "voidcrew\modules\ship_saves\ship_save_lobby_terminal.dm"
 #include "voidcrew\modules\ship_saves\ship_save_mobs.dm"
 #include "voidcrew\modules\ship_saves\ship_save_players.dm"
+#include "voidcrew\modules\ship_saves\ship_save_resources.dm"
+#include "voidcrew\modules\ship_saves\ship_save_accounts.dm"
 #include "voidcrew\modules\ship_saves\ship_save_progress.dm"
 #include "voidcrew\modules\ship_saves\ship_save_store.dm"
 #include "voidcrew\modules\ship_saves\ship_save_survey.dm"
