@@ -483,3 +483,50 @@
 	TEST_ASSERT(restored_revolver.pin.loc == restored_revolver, "The revolver's firing pin is not inside the gun")
 	TEST_ASSERT_NOTNULL(restored_revolver.magazine, "The revolver lost its cylinder")
 	TEST_ASSERT(restored_revolver.magazine.loc == restored_revolver, "The revolver's cylinder is not inside the gun")
+
+// A server with an installed disk but no researched nodes must still save its research
+// balance, and the restored ship must still be able to find and use that server's web.
+/datum/unit_test/voidcrew_ship_saves_research/Run()
+	var/obj/structure/overmap/ship/source = SSshuttle.create_ship(/datum/map_template/shuttle/voidcrew/box)
+	TEST_ASSERT_NOTNULL(source, "Could not create the source hull")
+	var/list/turfs = checkpoint_test_floor_turfs(source, 1)
+	TEST_ASSERT(length(turfs) >= 1, "The source hull does not have a free floor tile")
+
+	var/obj/machinery/rnd/server/ship/server = new(turfs[1])
+	TEST_ASSERT_NOTNULL(server, "Could not create the test R&D server")
+	server.name = "checkpoint test server"
+	var/obj/item/computer_disk/ship_disk/disk = new(server)
+	server.adopt_source_disk(disk)
+	var/datum/techweb/web = server.stored_research
+	TEST_ASSERT_NOTNULL(web, "The test server has no techweb")
+	web.add_point_list(list(TECHWEB_POINT_TYPE_GENERIC = 137.5))
+	TEST_ASSERT_EQUAL(web.research_points[TECHWEB_POINT_TYPE_GENERIC], 137.5, "The test server did not bank its points")
+
+	var/datum/ship_checkpoint/snapshot = new
+	snapshot.preserve_fixtures = TRUE
+	TEST_ASSERT_NULL(snapshot.capture_hull(source, "checkpoint_test"), "Capture failed")
+	TEST_ASSERT(islist(snapshot.research), "The R&D server was not captured")
+	TEST_ASSERT_EQUAL(length(snapshot.research["nodes"]), 0, "The test server unexpectedly had researched nodes")
+	TEST_ASSERT_EQUAL(snapshot.research["points"][TECHWEB_POINT_TYPE_GENERIC], 137.5, "Research points were not captured")
+	var/saved_text = GLOB.ship_saves.encode(snapshot)
+	var/datum/ship_checkpoint/decoded = GLOB.ship_saves.decode(saved_text)
+	TEST_ASSERT_NOTNULL(decoded, "The research save did not decode")
+	TEST_ASSERT_EQUAL(decoded.research?["points"]?[TECHWEB_POINT_TYPE_GENERIC], 137.5, "Research points were lost in the payload")
+	qdel(snapshot)
+	qdel(source)
+
+	var/datum/map_template/shuttle/voidcrew/commissioned/checkpoint/template = new(decoded)
+	template.keep_loaded_items = TRUE
+	var/obj/structure/overmap/ship/copy = SSshuttle.create_ship(template)
+	TEST_ASSERT_NOTNULL(copy, "Could not load the saved hull")
+	sleep(2.5 SECONDS)
+
+	var/datum/techweb/restored_web = copy.find_research_web()
+	TEST_ASSERT_NOTNULL(restored_web, "The restored ship cannot find its R&D web")
+	TEST_ASSERT_EQUAL(restored_web.research_points[TECHWEB_POINT_TYPE_GENERIC], 137.5, "Research points were lost")
+	var/obj/machinery/rnd/server/ship/restored_server = checkpoint_test_find(copy, /obj/machinery/rnd/server/ship)
+	TEST_ASSERT_NOTNULL(restored_server, "The R&D server did not come back")
+	TEST_ASSERT(restored_server.stored_research == restored_web, "The R&D server is not serving its restored web")
+	TEST_ASSERT_NOTNULL(restored_server.source_code_hdd, "The R&D server came back without its disk")
+	TEST_ASSERT_EQUAL(restored_server.source_code_hdd.loc, restored_server, "The R&D disk is not inside the server")
+	qdel(copy)
