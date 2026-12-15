@@ -115,7 +115,7 @@
 		return
 	balloon_alert(user, "charging")
 
-/// A warning when the traveller's ship waits at a trading outpost, where an empty hull is abandoned after a while
+/// A warning when the traveller's ship waits at a trading outpost and they are about to leave it.
 /obj/machinery/outpost_network_pad/proc/trader_parked_ship_warning(mob/living/user, obj/machinery/outpost_network_pad/destination)
 	for(var/datum/team/voidcrew/team as anything in user.mind?.ship_teams)
 		var/obj/structure/overmap/ship/ship = team.ship

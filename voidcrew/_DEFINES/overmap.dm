@@ -62,27 +62,27 @@
 /**
  * Derelict lifecycle (see SSovermap.sweep_derelicts()).
  *
- * Crew death was never the only way a ship empties: crews log off, cryo out, or walk
- * away, and none of those paths ever flagged the hull. Occupancy is the one honest
- * signal, so the sweep runs on it - but occupancy means the crew is still THERE, not
- * that they are standing inside the hull. A landing party exploring the planet their
- * ship is parked on is a crew, and losing the ship they walked out of is not a
- * lifecycle rule, it is a bug. has_active_crew() is the predicate: anyone aboard, or
- * any of this hull's own roster alive, connected and at the docked site (including
- * elevator-connected interiors and hangars), or on the hull's z-level elsewhere.
+ * Player-controlled hulls are deliberately not put on AFK/crewless clocks: a crew
+ * logging off, cryoing out or walking away must not have their ship undocked,
+ * abandoned or despawned. Only unclaimed NPC hulls (and hulls explicitly marked
+ * abandoned, such as retired construction) go through this lifecycle, so NPC wrecks
+ * and abandoned construction cannot pin encounters forever.
  *
- * What is left after that is the case the clocks are actually for - everybody dead,
- * logged off, cryoed out or genuinely gone elsewhere. That hull IS the abandoned ship.
- * Getting it back afterwards is one claim at the helm.
+ * For eligible hulls, occupancy is the only signal, and has_active_crew() is what it
+ * means: a living, connected player aboard, or one of the hull's own roster alive,
+ * connected and visiting its docked site - the landing party standing on the planet
+ * their ship is parked on. Anyone dead, ghosted, cryoed out or logged off does not hold
+ * the clock. An away team at the docked site, including its elevator-connected floors,
+ * does hold it. Getting an abandoned hull back is one claim at the helm.
  */
-/// No living, connected crew aboard or visiting the docked site for this long -> the hull
-/// is abandoned (claimable derelict). Hulls that never had a crew at all skip the
-/// derelict window and despawn outright.
+/// Unclaimed NPC hulls with no active crew for this long become abandoned (claimable
+/// derelict). Player-controlled hulls are deliberately not put on this clock at all.
+/// Hulls that never had a crew at all skip the derelict window and despawn outright.
 #define SHIP_CREWLESS_ABANDON_TIME (20 MINUTES)
 /// An abandoned hull older than this despawns for good, releasing its berth, its map
 /// zone pin and its transit reservation. Claiming stops the clock; merely being aboard
-/// only postpones the teardown. Forty minutes, end to end, from the last crewman
-/// leaving to the hull ceasing to exist.
+/// only postpones the teardown. This also cleans up explicitly abandoned player hulls;
+/// an AFK player hull is never abandoned by a timer in the first place.
 #define SHIP_DERELICT_DESPAWN_TIME (20 MINUTES)
 /// Cadence of the occupancy sweep. A minute of slack on twenty-minute clocks is nothing.
 #define DERELICT_SWEEP_INTERVAL (1 MINUTES)
@@ -97,7 +97,8 @@
  * z-level under it) stayed pinned until the hull itself despawned - the crewless clock
  * plus the claim window, forty minutes later. Five minutes instead. The derelict
  * clocks above are untouched and keep running; they just run in open space, where they
- * cost a hull rather than a hull and an encounter.
+ * cost a hull rather than a hull and an encounter. Player-controlled hulls are not put
+ * on this clock unless they were explicitly abandoned.
  */
 #define SHIP_SITE_DEAD_UNDOCK_TIME (5 MINUTES)
 

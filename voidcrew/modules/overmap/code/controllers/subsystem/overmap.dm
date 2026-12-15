@@ -135,7 +135,8 @@ SUBSYSTEM_DEF(overmap)
 		// clear it. Polled rather than timer-armed on purpose - see check_manoeuvre_stalled().
 		ship.check_manoeuvre_stalled()
 
-	// Derelict lifecycle: crewless hulls abandon, abandoned hulls eventually despawn.
+	// Derelict lifecycle: unclaimed NPC hulls abandon, abandoned hulls eventually despawn.
+	// Player-controlled ships are deliberately exempt from the AFK/crewless clocks.
 	// Gated on the round actually running - this subsystem also fires through the lobby,
 	// and a long lobby must not run the crewless clock against roundstart hulls nobody
 	// has been able to board yet.
@@ -158,38 +159,40 @@ SUBSYSTEM_DEF(overmap)
  * landing party standing on the planet their ship is parked on. Three clocks run off
  * it, the first independent of the other two:
  *
- * 0. A hull berthed at a dynamic encounter with nobody alive at the site - no active
- *    crew, and no living player anywhere in the site's own footprint - is force-undocked
+ * 0. An eligible hull berthed at a dynamic encounter with nobody alive at the site - no
+ *    active crew, and no living player anywhere in the site's own footprint - is force-undocked
  *    after SHIP_SITE_DEAD_UNDOCK_TIME. It holds a berth flag and sits in the site's contents
  *    for as long as it stays, and a dead crew never undocks, so an encounter's map zone
  *    (often a whole z-level) used to stay pinned until the hull itself despawned an hour
  *    and a half later. The hull is not otherwise touched; the two clocks below carry on
  *    against it in open space.
  *
- * 1. A hull with no active crew for SHIP_CREWLESS_ABANDON_TIME is abandoned - the
- *    claimable-derelict state. This is the trigger crew death alone never provided:
- *    a crew that logs off, cryos out or walks away is an abandoned ship too. Being
- *    outdoors is not walking away, though - an away team at the docked site, including
- *    its elevator-connected floors, holds it (has_active_crew()). The exclusions are the ones
- *    that matter: dead, ghosted, cryoed and logged-off crew count for nothing.
- *    Getting the ship back afterwards is one claim at the helm. A hull that never
- *    carried a crew at all (roundstart spares, latejoin free hulls nobody took) skips
- *    the derelict window - there is nothing aboard worth exploring and no claim to
- *    honour.
+ * 1. An unclaimed NPC hull with no active crew for SHIP_CREWLESS_ABANDON_TIME is
+ *    abandoned - the claimable-derelict state. Being outdoors is not walking away, though -
+ *    an away team at the docked site, including its elevator-connected floors, holds it
+ *    (has_active_crew()). The exclusions are the ones that matter: dead, ghosted, cryoed
+ *    and logged-off crew count for nothing. A hull that never carried a crew at all
+ *    (roundstart spares, latejoin free hulls nobody took) skips the derelict window - there
+ *    is nothing aboard worth exploring and no claim to honour.
  * 2. An abandoned hull older than SHIP_DERELICT_DESPAWN_TIME despawns for good via
  *    despawn_derelict(). Anyone physically aboard postpones that; claiming cancels it.
  *    No z-level credit here, and there is nothing to give it to - abandon_ship() has
  *    already emptied the roster, so an ex-crew who want their hull back have to walk
  *    into it and claim it at the helm rather than stand next to it.
  *
+ * Player-controlled hulls (including claimed NPC hulls) do not run any of these clocks
+ * unless they are already abandoned or retired by a checkpoint. A crew logging off or
+ * going AFK must not force their ship out of a berth, abandon it, or delete it.
+ *
  * At most one hull despawns per sweep: teardown is the expensive part (HardDelete
  * has been measured at 600+ ms per call late in a long round), and the sweep comes
  * back in a minute anyway.
  *
- * Live NPC ships are exempt from clock 1 - their crews are NPCs, so player occupancy
- * says nothing about them and their own crew-death tracking drives abandonment. Once
- * abandoned, claimed by players, or destroyed they are subject to the same rules as any
- * hull, which is what finally stops every killed pirate leaving a permanent wreck.
+ * Live unclaimed NPC ships use their own crew-death tracking for abandonment and stay
+ * eligible for the sweep. Once a player claims one, it becomes a player-controlled hull
+ * and leaves these clocks entirely unless it is later explicitly abandoned. Destroyed
+ * pirate wrecks remain eligible for cleanup, so a wiped crew does not leave a permanent
+ * wreck pinning its encounter.
  *
  * A hull docked at a player outpost is exempt from all three clocks, unconditionally -
  * it is parked at somebody's home rather than sitting abandoned in the field, and
@@ -210,6 +213,17 @@ SUBSYSTEM_DEF(overmap)
 			if(!despawned_one)
 				despawned_one = ship.despawn_derelict()
 			continue
+		var/obj/structure/overmap/ship/npc/npc_ship
+		if(istype(ship, /obj/structure/overmap/ship/npc))
+			npc_ship = ship
+		// A player ship is not an AFK/derelict: logging off or leaving it empty must not
+		// force-undock it from a site, abandon it, or despawn it. Explicitly abandoned
+		// hulls (abandoned = TRUE) still age out so an outpost bay or map zone can release.
+		if((!npc_ship || npc_ship.player_controlled) && !ship.abandoned)
+			ship.crewless_since = 0
+			ship.site_dead_since = 0
+			ship.site_dead_undock_refused = FALSE
+			continue
 		if(ship.has_active_crew())
 			ship.crewless_since = 0
 			ship.site_dead_since = 0
@@ -226,9 +240,6 @@ SUBSYSTEM_DEF(overmap)
 			ship.site_dead_since = 0
 			ship.site_dead_undock_refused = FALSE
 			continue
-		var/obj/structure/overmap/ship/npc/npc_ship
-		if(istype(ship, /obj/structure/overmap/ship/npc))
-			npc_ship = ship
 		// Disarmed pirates have already freed their pool slot. Their living NPC crew
 		// must not exempt the retired hull from cleanup for the rest of the round.
 		if(npc_ship && !npc_ship.player_controlled && !isnull(npc_ship.disarmed_despawn_at))
