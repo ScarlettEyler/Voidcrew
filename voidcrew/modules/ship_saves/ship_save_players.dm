@@ -283,6 +283,16 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 			for(var/slot_var in GLOB.checkpoint_player_item_slot_vars)
 				if((slot_var in item.vars) && item.vars[slot_var] == child)
 					child_node["slot"] = slot_var
+			for(var/ref_var in item.vars)
+				if(ref_var in GLOB.checkpoint_player_item_skip_vars)
+					continue
+				var/ref_value = item.vars[ref_var]
+				if(isobj(ref_value))
+					if(ref_value == child)
+						remember_holder_ref(child_node, ref_var, FALSE)
+				else if(islist(ref_value))
+					if(child in ref_value)
+						remember_holder_ref(child_node, ref_var, TRUE)
 			children += list(child_node)
 	if(length(children))
 		node["items"] = children
@@ -329,6 +339,14 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 	if(!ispath(item_type, /obj/item))
 		return null
 	var/obj/item/item = new item_type(location)
+	restore_player_item_into(item, node)
+	return item
+
+/// Applies a saved item node to an item that already exists. A fresh item may have stocked
+/// itself on creation (a boxed kit, a gun's firing pin, magazine and chambered round); those
+/// children are reused when the saved tree names the same type, so their parent pointers stay
+/// intact. Anything the saved tree does not mention is deleted afterwards.
+/proc/restore_player_item_into(obj/item/item, list/node)
 	var/list/entries = node["vars"]
 	if(islist(entries))
 		for(var/list/entry as anything in entries)
@@ -353,47 +371,79 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 		restore_atom_energy(item, node["energy"])
 	if(islist(node["gas"]))
 		restore_atom_gas(item, node["gas"])
-	var/list/children = node["items"]
-	// The fresh item may have stocked itself on creation (a full belt, a boxed kit). The saved
-	// tree is the truth: wipe what Initialize filled in before the saved contents go back,
-	// otherwise the extra stock stays and blocks the saved items from entering the storage.
-	for(var/atom/movable/thing as anything in item.contents.Copy())
-		if(QDELETED(thing) || ismob(thing))
+	var/list/original_items = list()
+	var/list/original_removals = list()
+	for(var/atom/movable/original_thing as anything in item.contents.Copy())
+		if(QDELETED(original_thing) || ismob(original_thing))
 			continue
-		if(istype(thing, /obj/item/bodypart) || istype(thing, /obj/item/organ))
+		if(istype(original_thing, /obj/item/bodypart) || istype(original_thing, /obj/item/organ))
 			continue
-		if(istype(thing, /obj/item))
-			checkpoint_delete_item_tree(thing)
+		if(istype(original_thing, /obj/item))
+			original_items += original_thing
 		else
-			qdel(thing)
+			original_removals += original_thing
+	for(var/atom/movable/removed_thing as anything in original_removals)
+		qdel(removed_thing)
+	var/list/children = node["items"]
 	if(islist(children))
 		for(var/list/child_node as anything in children)
-			var/obj/item/child = restore_player_item(child_node, item)
-			if(!child)
+			var/child_type = text2path("[child_node["type"]]")
+			if(!ispath(child_type, /obj/item))
 				continue
+			var/obj/item/child
+			for(var/obj/item/candidate as anything in original_items)
+				if(candidate.type == child_type)
+					child = candidate
+					original_items -= candidate
+					break
+			if(!child)
+				child = new child_type(item)
+			restore_player_item_into(child, child_node)
 			var/slot_name = child_node["slot"]
 			if(istext(slot_name) && slot_name == "computer_id_slot" && istype(item, /obj/item/modular_computer) && istype(child, /obj/item/card/id))
-				item.InsertID(child)
+				var/obj/item/modular_computer/computer = item
+				var/obj/item/card/id/card = child
+				computer.InsertID(card)
 				continue
 			var/placed = FALSE
 			if(item.atom_storage)
 				placed = item.atom_storage.attempt_insert(child, null, TRUE)
-			if(!placed)
+			if(!placed && child.loc != item)
 				child.forceMove(item)
 			if(istext(slot_name) && (slot_name in item.vars))
 				item.vars[slot_name] = child
+			var/list/single_refs = child_node["slots"]
+			if(islist(single_refs))
+				for(var/ref_name in single_refs)
+					if(!istext(ref_name) || (ref_name in GLOB.checkpoint_player_item_skip_vars) || !(ref_name in item.vars))
+						continue
+					item.vars[ref_name] = child
+			var/list/list_refs = child_node["list_slots"]
+			if(islist(list_refs))
+				for(var/list_ref_name in list_refs)
+					if(!istext(list_ref_name) || (list_ref_name in GLOB.checkpoint_player_item_skip_vars) || !(list_ref_name in item.vars))
+						continue
+					var/list/current_list = item.vars[list_ref_name]
+					if(!islist(current_list))
+						current_list = list()
+						item.vars[list_ref_name] = current_list
+					if(!(child in current_list))
+						current_list += child
+	for(var/obj/item/leftover as anything in original_items)
+		if(!QDELETED(leftover) && leftover.loc == item)
+			checkpoint_delete_item_tree(leftover)
 	// Older saves have the card in the PDA's contents but no slot marker (and no pointer).
 	// Register the card so the PDA actually shows and uses it.
 	if(istype(item, /obj/item/modular_computer))
-		var/obj/item/modular_computer/computer = item
-		if(!computer.computer_id_slot)
+		var/obj/item/modular_computer/pda = item
+		if(!pda.computer_id_slot)
 			for(var/atom/movable/thing as anything in item.contents)
 				if(!istype(thing, /obj/item/card/id))
 					continue
-				var/obj/item/card/id/card = thing
-				computer.InsertID(card)
+				var/obj/item/card/id/stored_card = thing
+				pda.InsertID(stored_card)
 				break
-	return item
+	restore_missing_holder_links(item)
 
 /// Hands one saved body to the fresh human that just joined. The entry is used once.
 /proc/checkpoint_apply_saved_player(mob/living/carbon/human/human, obj/structure/overmap/ship/ship, ckey_override = null)

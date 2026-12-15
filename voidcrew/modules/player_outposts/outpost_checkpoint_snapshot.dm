@@ -236,6 +236,10 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 		for(var/state_var in var_names)
 			if(known_keys[state_var] || (state_var in GLOB.checkpoint_state_skip_vars))
 				continue
+			// A closet that was left open must not come back open: the loader would open it
+			// again before the contents go back, and the next open/close would dump them.
+			if(istype(object, /obj/structure/closet) && (state_var == "opened" || state_var == "density"))
+				continue
 			var/state_value = atom_vars[state_var]
 			if(!isnum(state_value) && !istext(state_value) && !ispath(state_value))
 				continue
@@ -467,9 +471,18 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 	"overlays", "underlays", "vis_contents", "vis_locs", "screen_loc", "screen_x", "screen_y",
 	"transform", "filters", "particles", "image", "verbs", "cursor", "client", "ckey", "key",
 	"mind", "orbiters", "spawned_in", "data", "atom_storage",
+	// Signal and component bookkeeping: these lists hold handlers, not cargo.
+	"_datum_components", "_listen_lookup", "_signal_procs", "_status_traits",
 	// Bookkeeping the map loader owns. Saving INITIALIZED_1 back into a map header makes
 	// the reader treat the atom as already set up, and it never reaches its turf.
 	"flags", "flags_1", "datum_flags",
+))
+
+/// Holder variables that are lists and may still be null (lazy lists) on a freshly
+/// initialised holder. A reference stored in one of these must be restored as a list even
+/// when the map-loaded holder has not built the list yet.
+GLOBAL_LIST_INIT(checkpoint_holder_list_vars, list(
+	"added_ingredients", "beakers", "component_parts", "griddled_objects", "modules", "stored_ammo",
 ))
 
 /// The variable names an atom type actually has, as an assoc set, built once per type.
@@ -486,13 +499,22 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		cache[type_key] = names
 	return names
 
+/// Adds the name of a holder variable/list that points at an already captured child.
+/datum/ship_checkpoint/proc/remember_holder_ref(list/child, name, is_list_ref = FALSE)
+	var/ref_key = is_list_ref ? "list_slots" : "slots"
+	var/list/refs = child[ref_key]
+	if(!islist(refs))
+		refs = list()
+		child[ref_key] = refs
+	if(!(name in refs))
+		refs += name
+
 /datum/ship_checkpoint/proc/contents_node(atom/holder, include_gas = TRUE)
 	var/list/children = list()
-	var/list/stored = list()
+	var/list/child_by_object = list()
 	for(var/atom/movable/thing as anything in holder.contents)
 		if(!isobj(thing))
 			continue
-		stored |= thing
 		// An object held by something else is recorded even when it holds nothing itself:
 		// an empty pot, a tool with its contents taken out, a drained beaker.
 		var/list/child = contents_node(thing)
@@ -503,49 +525,71 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		child["slot"] = "contents"
 		child["authoritative"] = TRUE
 		children += list(child)
-	// Machines keep some of what they hold in a variable instead of their contents: the
-	// grinder's beaker, the fryer's basket, the griddle's tray, the analyzer's load. Rather
-	// than guess the variable names, every var is scanned for an item whose loc is the
-	// holder itself, which is exactly "inside this machine and nowhere else".
-	if(isobj(holder) && !isitem(holder))
+		child_by_object[thing] = child
+	// Anything an object keeps in a variable while the object itself sits inside it: the
+	// grinder's beaker, the fryer's frying item, the griddle's griddled_objects, the oven's
+	// used_tray, the analyzer's load, the hydroponics tray's seed, a gun's cell, a chem
+	// grenade's beakers, a machine's component_parts. Every such reference is remembered on
+	// the child (a child can be referenced by more than one variable), so restore can put
+	// the item back and re-link every variable that pointed at it.
+	if(isobj(holder))
 		var/list/holder_vars = holder.vars
 		var/list/holder_var_names = checkpoint_var_names(holder)
-		for(var/slot in GLOB.checkpoint_holder_vars)
-			if(!holder_var_names[slot])
+		for(var/slot in holder_var_names)
+			if(slot in GLOB.checkpoint_state_skip_vars)
 				continue
 			var/value = holder_vars[slot]
 			if(isobj(value))
 				var/obj/held_object = value
-				// Only what this machine actually holds: an item it merely references elsewhere
+				// Only what this holder actually holds: an item it merely references elsewhere
 				// is not inside it and must not be duplicated into the save.
-				if(held_object.loc != holder || (held_object in stored))
+				if(held_object.loc != holder)
+					continue
+				var/list/known = child_by_object[held_object]
+				if(known)
+					remember_holder_ref(known, slot, FALSE)
 					continue
 				var/list/child = contents_node(held_object)
 				if(!child)
 					child = list()
 				child["type"] = "[held_object.type]"
 				child["vars"] = holder_state_vars(held_object)
-				child["slot"] = slot
+				child["slot"] = "contents"
 				child["authoritative"] = TRUE
-				stored |= held_object
+				remember_holder_ref(child, slot, FALSE)
 				children += list(child)
+				child_by_object[held_object] = child
 			else if(islist(value))
 				var/list/held_list = value
+				if(!length(held_list))
+					continue
 				for(var/entry_value in held_list.Copy())
 					if(!isobj(entry_value))
 						continue
 					var/obj/entry = entry_value
-					if(entry.loc != holder || (entry in stored))
+					if(entry.loc != holder)
+						continue
+					var/list/known = child_by_object[entry]
+					if(known)
+						remember_holder_ref(known, slot, TRUE)
 						continue
 					var/list/child = contents_node(entry)
 					if(!child)
 						child = list()
 					child["type"] = "[entry.type]"
 					child["vars"] = holder_state_vars(entry)
-					child["slot"] = slot
+					child["slot"] = "contents"
 					child["authoritative"] = TRUE
-					stored |= entry
+					remember_holder_ref(child, slot, TRUE)
 					children += list(child)
+					child_by_object[entry] = child
+		// A stove component draws its container itself; the pot in contents also has to be
+		// handed back to the component or the stove keeps drawing nothing.
+		var/datum/component/stove/stove = holder.GetComponent(/datum/component/stove)
+		if(stove?.container)
+			var/list/pot_child = child_by_object[stove.container]
+			if(pot_child)
+				pot_child["stove"] = TRUE
 	var/list/held_reagents = capture_reagents(holder)
 	var/list/held_resources = preserve_fixtures ? checkpoint_capture_material_resources(holder) : null
 	var/list/held_energy = preserve_fixtures ? capture_atom_energy(holder) : null
@@ -805,6 +849,7 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 	if(stove?.container)
 		stove.remove_container()
 		QDEL_NULL(stove.container)
+	var/list/removed = list()
 	for(var/atom/movable/old as anything in holder.contents)
 		if(ismob(old))
 			continue
@@ -812,6 +857,8 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		// them leaves the machine dark and, for some types, tears the machine itself down.
 		if(ismachinery(holder) && isitem(old) && checkpoint_is_machine_fitting(old))
 			continue
+		removed += old
+	for(var/atom/movable/old as anything in removed)
 		qdel(old)
 	// Slot lists the save owns are emptied too.
 	for(var/slot in GLOB.checkpoint_holder_vars)
@@ -824,6 +871,30 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		else if(islist(value))
 			var/list/as_list = value
 			as_list.Cut()
+	// Every other variable that pointed at something just removed must not keep a deleted
+	// reference; restore re-links variables from each child's remembered slots.
+	if(length(removed))
+		var/list/holder_vars = holder.vars
+		for(var/name in checkpoint_var_names(holder))
+			if(name in GLOB.checkpoint_state_skip_vars || (name in GLOB.checkpoint_holder_vars))
+				continue
+			var/value = holder_vars[name]
+			if(isobj(value))
+				if(value in removed)
+					holder_vars[name] = null
+			else if(islist(value))
+				var/list/as_list = value
+				for(var/entry in as_list.Copy())
+					if(isobj(entry) && (entry in removed))
+						as_list -= entry
+	// Older saves stored a closet that was left open as opened = 1; load it closed so the
+	// contents restored afterwards do not spill when someone toggles it.
+	if(istype(holder, /obj/structure/closet))
+		var/obj/structure/closet/closet = holder
+		if(closet.opened)
+			closet.opened = FALSE
+			closet.set_density(TRUE)
+			closet.update_appearance()
 
 /// Only cargo containers may be wiped before their saved contents go back. A general machine
 /// holds structural parts (SMES cells, terminals, chassis) that the tree does not describe, and
@@ -837,11 +908,155 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		return TRUE
 	if(istype(holder, /obj/machinery/microwave))
 		return TRUE
+	// Creates suits, helmets, masks and MOD suits in Initialize; a saved unit that was
+	// emptied must not get a fresh loadout for free.
+	if(istype(holder, /obj/machinery/suit_storage_unit))
+		return TRUE
+	// A MOD control unit gets its atom_storage from the storage module it is wearing. Clearing
+	// it would delete the installed modules and core, which the save tree can only put back as
+	// unlinked items; keep the unit's own loadout and relink against it instead.
+	if(istype(holder, /obj/item/mod/control))
+		return FALSE
 	return !!holder.atom_storage
+
+/// Older saves carry the contents tree but not the variable/list names that pointed at
+/// those contents. Reconnect the well-known holder variables from what is inside, so an
+/// already-saved hull also comes back with its pot, seed, loaded analyzer item and firing pin.
+/proc/restore_missing_holder_links(atom/holder)
+	if(istype(holder, /obj/machinery/oven))
+		var/obj/machinery/oven/oven = holder
+		if(!oven.used_tray)
+			for(var/atom/movable/oven_thing as anything in holder.contents)
+				if(!istype(oven_thing, /obj/item/plate/oven_tray))
+					continue
+				var/obj/item/plate/oven_tray/oven_tray = oven_thing
+				oven.add_tray_to_oven(oven_tray)
+				break
+		var/datum/component/stove/stove = holder.GetComponent(/datum/component/stove)
+		if(stove && !stove.container)
+			for(var/atom/movable/pot_thing as anything in holder.contents)
+				if(!istype(pot_thing, /obj/item/reagent_containers))
+					continue
+				var/obj/item/pot_item = pot_thing
+				stove.add_container(pot_item)
+				break
+	if(istype(holder, /obj/machinery/griddle))
+		var/obj/machinery/griddle/griddle = holder
+		for(var/atom/movable/griddle_thing as anything in holder.contents)
+			if(!isitem(griddle_thing))
+				continue
+			var/obj/item/griddle_item = griddle_thing
+			if(checkpoint_is_machine_fitting(griddle_item))
+				continue
+			if(!(griddle_item in griddle.griddled_objects))
+				griddle.AddToGrill(griddle_item)
+	if(istype(holder, /obj/machinery/deepfryer))
+		var/obj/machinery/deepfryer/fryer = holder
+		if(!fryer.frying)
+			for(var/atom/movable/fryer_thing as anything in holder.contents)
+				if(!isitem(fryer_thing))
+					continue
+				var/obj/item/fryer_item = fryer_thing
+				if(checkpoint_is_machine_fitting(fryer_item))
+					continue
+				fryer.frying = fryer_item
+				break
+	if(istype(holder, /obj/machinery/hydroponics))
+		var/obj/machinery/hydroponics/tray = holder
+		if(!tray.myseed)
+			for(var/atom/movable/seed_thing as anything in holder.contents)
+				if(!istype(seed_thing, /obj/item/seeds))
+					continue
+				var/obj/item/seeds/seed = seed_thing
+				tray.myseed = seed
+				tray.update_appearance()
+				break
+	if(istype(holder, /obj/machinery/rnd/destructive_analyzer))
+		var/obj/machinery/rnd/destructive_analyzer/analyzer = holder
+		if(!analyzer.loaded_item)
+			for(var/atom/movable/analyzer_thing as anything in holder.contents)
+				if(!isitem(analyzer_thing))
+					continue
+				var/obj/item/analyzer_item = analyzer_thing
+				if(checkpoint_is_machine_fitting(analyzer_item))
+					continue
+				analyzer.loaded_item = analyzer_item
+				break
+	if(istype(holder, /obj/item/grenade/chem_grenade))
+		var/obj/item/grenade/chem_grenade/grenade = holder
+		if(!length(grenade.beakers))
+			for(var/atom/movable/grenade_thing as anything in holder.contents)
+				if(!istype(grenade_thing, /obj/item/reagent_containers))
+					continue
+				var/obj/item/beaker_item = grenade_thing
+				grenade.beakers += beaker_item
+	if(istype(holder, /obj/item/gun))
+		var/obj/item/gun/gun = holder
+		var/obj/item/firing_pin/pin = gun.pin
+		if(!istype(pin) || QDELETED(pin))
+			pin = locate(/obj/item/firing_pin) in holder.contents
+			if(pin)
+				pin.gun_insert(new_gun = gun)
+		else if(pin.gun != gun)
+			pin.gun = gun
+		if(istype(gun, /obj/item/gun/energy))
+			var/obj/item/gun/energy/energy_gun = gun
+			if(!istype(energy_gun.cell) || QDELETED(energy_gun.cell))
+				var/obj/item/stock_parts/power_store/cell = locate(/obj/item/stock_parts/power_store) in holder.contents
+				if(cell)
+					energy_gun.cell = cell
+		if(istype(gun, /obj/item/gun/ballistic))
+			var/obj/item/gun/ballistic/ballistic_gun = gun
+			var/obj/item/ammo_box/magazine/magazine = ballistic_gun.magazine
+			if(!istype(magazine) || QDELETED(magazine))
+				magazine = locate(/obj/item/ammo_box/magazine) in holder.contents
+				if(magazine)
+					ballistic_gun.magazine = magazine
+	if(istype(holder, /obj/machinery/suit_storage_unit))
+		var/obj/machinery/suit_storage_unit/unit = holder
+		for(var/atom/movable/suit_thing as anything in holder.contents)
+			if(!isitem(suit_thing))
+				continue
+			var/obj/item/suit_item = suit_thing
+			if(checkpoint_is_machine_fitting(suit_item))
+				continue
+			if(istype(suit_item, /obj/item/clothing/suit/space) && !unit.suit)
+				var/obj/item/clothing/suit/space/suit = suit_item
+				unit.suit = suit
+			else if(istype(suit_item, /obj/item/clothing/head/helmet/space) && !unit.helmet)
+				var/obj/item/clothing/head/helmet/space/helmet = suit_item
+				unit.helmet = helmet
+			else if(istype(suit_item, /obj/item/clothing/mask) && !unit.mask)
+				var/obj/item/clothing/mask/mask = suit_item
+				unit.mask = mask
+			else if(istype(suit_item, /obj/item/mod/control) && !unit.mod)
+				var/obj/item/mod/control/mod_item = suit_item
+				unit.mod = mod_item
+			else if(!unit.storage)
+				var/obj/item/storage_item = suit_item
+				unit.storage = storage_item
+	if(istype(holder, /obj/item/mod/control))
+		var/obj/item/mod/control/mod = holder
+		for(var/atom/movable/module_thing as anything in holder.contents)
+			if(!isitem(module_thing))
+				continue
+			var/obj/item/module_item = module_thing
+			if(istype(module_item, /obj/item/mod/module))
+				var/obj/item/mod/module/module = module_item
+				if(!module.mod)
+					module.mod = mod
+				if(!(module in mod.modules))
+					mod.modules += module
+			else if(istype(module_item, /obj/item/mod/core))
+				var/obj/item/mod/core/core = module_item
+				if(!mod.core)
+					mod.core = core
 
 /datum/ship_checkpoint/proc/restore_node_into(atom/holder, list/node)
 	var/static/restore_log_lines = 0
 	var/restored = 0
+	var/obj/machinery/oven/oven_holder = istype(holder, /obj/machinery/oven) ? holder : null
+	var/obj/machinery/griddle/griddle_holder = istype(holder, /obj/machinery/griddle) ? holder : null
 	checkpoint_restore_card_account(holder, node)
 	if(islist(node["gas"]))
 		restore_atom_gas(holder, node["gas"])
@@ -880,7 +1095,10 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 			for(var/obj/existing as anything in holder.contents)
 				if(existing.type != child_type)
 					continue
-				if(length(existing.contents))
+				// A map-initialised item can already own built-in contents (a gun's magazine
+				// or chambered round, a MOD's modules and core, a module's device) and be
+				// linked by Initialize(); reuse it rather than making an unlinked copy.
+				if(length(existing.contents) && !isitem(holder))
 					continue
 				if(existing.reagents && length(existing.reagents.reagent_list))
 					continue
@@ -898,29 +1116,66 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 					value = text2path(value)
 				item.vars[key] = value
 		// Back into the same place it was held: through the atom's own storage when it has one
-		// (pots, boxes, trays), or its own variable (grinder beaker, fryer basket, analyzer
-		// load). A plain forceMove into a storage-backed item leaves it invisible in the UI.
+		// (pots, boxes, trays), or its own contents. The variables and lists that pointed at the
+		// item are re-linked afterwards, whatever the item is.
+		var/list/refs = list()
+		var/list/list_refs = list()
+		if(islist(child["slots"]))
+			refs = child["slots"].Copy()
+		if(islist(child["list_slots"]))
+			list_refs = child["list_slots"].Copy()
+		// Lists that were not marked by a newer save are still known by name.
+		for(var/ref_name in refs.Copy())
+			if(istext(ref_name) && (ref_name in GLOB.checkpoint_holder_list_vars))
+				refs -= ref_name
+				if(!(ref_name in list_refs))
+					list_refs += ref_name
+		var/slot = child["slot"]
+		if(istext(slot) && slot != "contents" && !(slot in refs) && !(slot in list_refs))
+			refs += slot
 		var/placed = FALSE
 		var/datum/storage/holder_storage = holder.atom_storage
-		if(holder_storage)
+		// A MOD's atom_storage belongs to its storage module and holds wearer cargo, not
+		// the modules and core that are installed in the control unit itself.
+		if(holder_storage && !istype(holder, /obj/item/mod/control))
 			placed = holder_storage.attempt_insert(item, null, TRUE)
 		if(!placed || ismachinery(holder))
 			if(restore_log_lines < 120)
 				restore_log_lines++
-				log_game("SHIP RESTORE PLACE: [item.type] -> [holder.type] slot=[child["slot"]] storage=[holder_storage ? (placed ? "ok" : "refused") : "none"].")
-		var/slot = child["slot"]
+				log_game("SHIP RESTORE PLACE: [item.type] -> [holder.type] slot=[slot] storage=[holder_storage ? (placed ? "ok" : "refused") : "none"].")
 		if(!placed)
-			if(istext(slot) && slot != "contents" && (slot in holder.vars))
-				var/current = holder.vars[slot]
-				if(islist(current))
+			item.forceMove(holder)
+		for(var/ref in refs)
+			if(!istext(ref) || (ref in GLOB.checkpoint_state_skip_vars) || !(ref in holder.vars))
+				continue
+			if(oven_holder && ref == "used_tray")
+				oven_holder.add_tray_to_oven(item)
+				continue
+			if(griddle_holder && ref == "griddled_objects")
+				griddle_holder.AddToGrill(item)
+				continue
+			var/current = holder.vars[ref]
+			if(islist(current))
+				if(!(item in current))
 					current += item
-					item.forceMove(holder)
-				else
-					holder.vars[slot] = item
-					item.forceMove(holder)
 			else
-				item.forceMove(holder)
+				holder.vars[ref] = item
+		for(var/ref in list_refs)
+			if(!istext(ref) || (ref in GLOB.checkpoint_state_skip_vars) || !(ref in holder.vars))
+				continue
+			if(griddle_holder && ref == "griddled_objects")
+				griddle_holder.AddToGrill(item)
+				continue
+			var/list/current_list = holder.vars[ref]
+			if(!islist(current_list))
+				current_list = list()
+				holder.vars[ref] = current_list
+			if(!(item in current_list))
+				current_list += item
+		if(child["stove"] && stove && !stove.container)
+			stove.add_container(item)
 		restored += restore_node_into(item, child)
+	restore_missing_holder_links(holder)
 	return restored
 
 
