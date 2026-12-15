@@ -265,3 +265,199 @@
 	var/mob/living/restored_corpse = checkpoint_test_find(copy, /mob/living/carbon/human)
 	TEST_ASSERT_NOTNULL(restored_corpse, "The dead body was not restored")
 	TEST_ASSERT_EQUAL(restored_corpse.stat, DEAD, "The restored body is not dead")
+
+// Round-trip test for the holders the older contents test never touched: a locker's
+// contents, a pot on a stove with a tray and food, a planted hydroponics tray, an item
+// loaded in the destructive analyzer, a griddle, a deep fryer, a chem grenade and a suit
+// storage unit, plus the grinder beaker and microwave from before.
+
+/datum/unit_test/voidcrew_ship_saves_holders/Run()
+	var/obj/structure/overmap/ship/source = SSshuttle.create_ship(/datum/map_template/shuttle/voidcrew/box)
+	TEST_ASSERT_NOTNULL(source, "Could not create the source hull")
+	var/list/turfs = checkpoint_test_floor_turfs(source, 11)
+	TEST_ASSERT(length(turfs) >= 11, "The source hull does not have eleven free floor tiles")
+	var/turf/locker_tile = turfs[1]
+	var/turf/oven_tile = turfs[2]
+	var/turf/tray_tile = turfs[3]
+	var/turf/analyzer_tile = turfs[4]
+	var/turf/grinder_tile = turfs[5]
+	var/turf/microwave_tile = turfs[6]
+	var/turf/griddle_tile = turfs[7]
+	var/turf/fryer_tile = turfs[8]
+	var/turf/grenade_tile = turfs[9]
+	var/turf/suit_unit_tile = turfs[10]
+	var/turf/revolver_tile = turfs[11]
+
+	var/obj/structure/closet/secure_closet/miner/locker = new(locker_tile)
+	TEST_ASSERT_NOTNULL(locker, "Could not create the test locker")
+	locker.name = "checkpoint test locker"
+	new /obj/item/wrench(locker)
+	new /obj/item/screwdriver(locker)
+	locker.opened = TRUE
+
+	var/obj/machinery/oven/range/oven = new(oven_tile)
+	TEST_ASSERT_NOTNULL(oven, "Could not create the test range")
+	oven.name = "checkpoint test range"
+	var/datum/component/stove/stove = oven.GetComponent(/datum/component/stove)
+	TEST_ASSERT_NOTNULL(stove, "The test range has no stove component")
+	var/obj/item/reagent_containers/cup/soup_pot/pot = stove.container
+	if(!pot)
+		pot = new(oven_tile)
+		pot.forceMove(oven)
+		stove.add_container(pot)
+	TEST_ASSERT_NOTNULL(pot, "The test range did not end up with a pot")
+	new /obj/item/kitchen/rollingpin(pot)
+	var/obj/item/knife/kitchen/pot_ingredient = new(pot)
+	LAZYADD(pot.added_ingredients, pot_ingredient)
+	var/obj/item/plate/oven_tray/oven_tray = new(oven)
+	new /obj/item/food/breadslice/checkpoint_test(oven_tray)
+	oven.add_tray_to_oven(oven_tray)
+
+	var/obj/machinery/hydroponics/constructable/tray = new(tray_tile)
+	TEST_ASSERT_NOTNULL(tray, "Could not create the test hydroponics tray")
+	var/obj/item/seeds/plum/seed = new(tray)
+	tray.set_seed(seed)
+
+	var/obj/machinery/rnd/destructive_analyzer/analyzer = new(analyzer_tile)
+	TEST_ASSERT_NOTNULL(analyzer, "Could not create the test analyzer")
+	analyzer.name = "checkpoint test analyzer"
+	var/obj/item/screwdriver/loaded = new(analyzer)
+	analyzer.loaded_item = loaded
+
+	var/obj/machinery/reagentgrinder/grinder = new(grinder_tile)
+	grinder.name = "checkpoint test grinder"
+	if(!grinder.beaker)
+		grinder.beaker = new /obj/item/reagent_containers/cup/beaker/large(grinder)
+	grinder.beaker.reagents.add_reagent(/datum/reagent/medicine/c2/synthflesh, 10)
+	var/obj/machinery/microwave/microwave = new(microwave_tile)
+	microwave.name = "checkpoint test microwave"
+	new /obj/item/food/breadslice/checkpoint_test(microwave)
+
+	var/obj/machinery/griddle/griddle = new(griddle_tile)
+	griddle.name = "checkpoint test griddle"
+	var/obj/item/food/breadslice/checkpoint_test/griddle_food = new(griddle)
+	griddle.AddToGrill(griddle_food)
+
+	var/obj/machinery/deepfryer/fryer = new(fryer_tile)
+	fryer.name = "checkpoint test fryer"
+	var/obj/item/food/breadslice/checkpoint_test/frying_food = new(fryer)
+	fryer.frying = frying_food
+
+	var/obj/item/grenade/chem_grenade/grenade = new(grenade_tile)
+	grenade.name = "checkpoint test grenade"
+	var/obj/item/reagent_containers/cup/beaker/large/grenade_beaker = new(grenade)
+	grenade.beakers += grenade_beaker
+
+	var/obj/machinery/suit_storage_unit/standard_unit/suit_unit = new(suit_unit_tile)
+	suit_unit.name = "checkpoint test suit unit"
+	QDEL_NULL(suit_unit.suit)
+
+	// A loaded revolver: its firing pin, cylinder and chambered round are all held in
+	// variables and built-in contents, not ordinary cargo.
+	var/obj/item/gun/ballistic/revolver/mateba/revolver = new(revolver_tile)
+	revolver.name = "checkpoint test revolver"
+
+	var/datum/ship_checkpoint/snapshot = new
+	snapshot.preserve_fixtures = TRUE
+	TEST_ASSERT_NULL(snapshot.capture_hull(source, "checkpoint_test"), "Capture failed")
+	var/saved_text = GLOB.ship_saves.encode(snapshot)
+	var/datum/ship_checkpoint/decoded = GLOB.ship_saves.decode(saved_text)
+	TEST_ASSERT_NOTNULL(decoded, "The holders save did not decode")
+	// Deep fryer Destroy deletes its sound loop before the frying item, whose Exited handler
+	// then stops the deleted loop; detach the item so the source cleanup does not runtime.
+	fryer.frying = null
+	qdel(snapshot)
+	qdel(source)
+
+	var/datum/map_template/shuttle/voidcrew/commissioned/checkpoint/template = new(decoded)
+	template.keep_loaded_items = TRUE
+	var/obj/structure/overmap/ship/copy = SSshuttle.create_ship(template)
+	TEST_ASSERT_NOTNULL(copy, "Could not load the saved hull")
+	sleep(2.5 SECONDS)
+
+	var/obj/structure/closet/secure_closet/miner/restored_locker = checkpoint_test_find_named(copy, /obj/structure/closet/secure_closet/miner, "checkpoint test locker")
+	TEST_ASSERT_NOTNULL(restored_locker, "The locker was not restored")
+	TEST_ASSERT(!restored_locker.opened, "The locker came back opened")
+	TEST_ASSERT_NOTNULL(locate(/obj/item/wrench) in restored_locker, "The wrench was lost from the locker")
+	TEST_ASSERT_NOTNULL(locate(/obj/item/screwdriver) in restored_locker, "The screwdriver was lost from the locker")
+
+	var/obj/machinery/oven/range/restored_oven = checkpoint_test_find_named(copy, /obj/machinery/oven/range, "checkpoint test range")
+	TEST_ASSERT_NOTNULL(restored_oven, "The range was not restored")
+	var/datum/component/stove/restored_stove = restored_oven.GetComponent(/datum/component/stove)
+	TEST_ASSERT_NOTNULL(restored_stove, "The restored range has no stove component")
+	TEST_ASSERT_NOTNULL(restored_stove.container, "The range came back without its pot on the stove")
+	TEST_ASSERT(istype(restored_stove.container, /obj/item/reagent_containers/cup/soup_pot), "The stove holds something other than the pot")
+	TEST_ASSERT_NOTNULL(locate(/obj/item/kitchen/rollingpin) in restored_stove.container, "The rolling pin was lost from the pot")
+	var/obj/item/reagent_containers/cup/soup_pot/restored_pot = restored_stove.container
+	TEST_ASSERT(islist(restored_pot.added_ingredients), "The pot's ingredient list came back as a single object")
+	TEST_ASSERT_EQUAL(length(restored_pot.added_ingredients), 1, "The pot lost its added ingredient")
+	TEST_ASSERT_NOTNULL(locate(/obj/item/knife/kitchen) in restored_pot, "The added ingredient is not inside the pot")
+	TEST_ASSERT_NOTNULL(restored_oven.used_tray, "The oven came back without its tray")
+	TEST_ASSERT(restored_oven.used_tray in restored_oven.vis_contents, "The oven's tray was not added back to the oven visuals")
+	TEST_ASSERT_NOTNULL(locate(/obj/item/food/breadslice/checkpoint_test) in restored_oven.used_tray, "The bread was lost from the oven tray")
+
+	var/obj/machinery/hydroponics/constructable/restored_tray
+	for(var/turf/tray_search as anything in copy.shuttle.return_turfs())
+		for(var/atom/thing as anything in tray_search)
+			if(!istype(thing, /obj/machinery/hydroponics/constructable))
+				continue
+			var/obj/machinery/hydroponics/constructable/candidate = thing
+			if(candidate.myseed)
+				restored_tray = candidate
+				break
+		if(restored_tray)
+			break
+	TEST_ASSERT_NOTNULL(restored_tray, "The hydroponics tray lost its planted seed")
+	TEST_ASSERT(istype(restored_tray.myseed, /obj/item/seeds/plum), "The tray holds something other than the seed")
+
+	var/obj/machinery/rnd/destructive_analyzer/restored_analyzer = checkpoint_test_find_named(copy, /obj/machinery/rnd/destructive_analyzer, "checkpoint test analyzer")
+	TEST_ASSERT_NOTNULL(restored_analyzer, "The analyzer was not restored")
+	TEST_ASSERT_NOTNULL(restored_analyzer.loaded_item, "The analyzer lost its loaded item")
+	TEST_ASSERT(istype(restored_analyzer.loaded_item, /obj/item/screwdriver), "The analyzer holds something other than the screwdriver")
+
+	var/obj/machinery/reagentgrinder/restored_grinder = checkpoint_test_find_named(copy, /obj/machinery/reagentgrinder, "checkpoint test grinder")
+	TEST_ASSERT_NOTNULL(restored_grinder, "The grinder was not restored")
+	TEST_ASSERT_NOTNULL(restored_grinder.beaker, "The grinder lost its beaker")
+	TEST_ASSERT_EQUAL(restored_grinder.beaker.reagents.get_reagent_amount(/datum/reagent/medicine/c2/synthflesh), 10, "The grinder's beaker lost its synthflesh")
+
+	var/obj/machinery/microwave/restored_microwave = checkpoint_test_find_named(copy, /obj/machinery/microwave, "checkpoint test microwave")
+	TEST_ASSERT_NOTNULL(restored_microwave, "The microwave was not restored")
+	TEST_ASSERT_NOTNULL(locate(/obj/item/food/breadslice/checkpoint_test) in restored_microwave, "The bread was lost from the microwave")
+
+	var/obj/machinery/griddle/restored_griddle = checkpoint_test_find_named(copy, /obj/machinery/griddle, "checkpoint test griddle")
+	TEST_ASSERT_NOTNULL(restored_griddle, "The griddle was not restored")
+	TEST_ASSERT_EQUAL(length(restored_griddle.griddled_objects), 1, "The griddle lost its item")
+	TEST_ASSERT(restored_griddle.griddled_objects[1] in restored_griddle.vis_contents, "The griddle item was not added back to the visuals")
+
+	var/obj/machinery/deepfryer/restored_fryer = checkpoint_test_find_named(copy, /obj/machinery/deepfryer, "checkpoint test fryer")
+	TEST_ASSERT_NOTNULL(restored_fryer, "The fryer was not restored")
+	TEST_ASSERT_NOTNULL(restored_fryer.frying, "The fryer lost its frying item")
+	TEST_ASSERT(istype(restored_fryer.frying, /obj/item/food/breadslice/checkpoint_test), "The fryer holds something other than the test food")
+
+	var/obj/item/grenade/chem_grenade/restored_grenade
+	for(var/turf/grenade_search as anything in copy.shuttle.return_turfs())
+		for(var/atom/thing as anything in grenade_search)
+			if(!istype(thing, /obj/item/grenade/chem_grenade))
+				continue
+			var/obj/item/grenade/chem_grenade/candidate = thing
+			if(length(candidate.beakers))
+				restored_grenade = candidate
+				break
+		if(restored_grenade)
+			break
+	TEST_ASSERT_NOTNULL(restored_grenade, "The chem grenade lost its beaker list")
+	TEST_ASSERT_EQUAL(length(restored_grenade.beakers), 1, "The chem grenade lost its beaker")
+	TEST_ASSERT(istype(restored_grenade.beakers[1], /obj/item/reagent_containers/cup/beaker/large), "The chem grenade's list holds something else than the beaker")
+
+	var/obj/machinery/suit_storage_unit/restored_suit_unit = checkpoint_test_find_named(copy, /obj/machinery/suit_storage_unit, "checkpoint test suit unit")
+	TEST_ASSERT_NOTNULL(restored_suit_unit, "The suit storage unit was not restored")
+	TEST_ASSERT_NULL(restored_suit_unit.suit, "The emptied suit unit came back with a suit")
+	TEST_ASSERT_NOTNULL(restored_suit_unit.helmet, "The suit storage unit lost its helmet")
+	TEST_ASSERT_NOTNULL(restored_suit_unit.mask, "The suit storage unit lost its mask")
+
+	var/obj/item/gun/ballistic/revolver/mateba/restored_revolver = checkpoint_test_find_named(copy, /obj/item/gun/ballistic/revolver/mateba, "checkpoint test revolver")
+	TEST_ASSERT_NOTNULL(restored_revolver, "The revolver was not restored")
+	TEST_ASSERT_NOTNULL(restored_revolver.pin, "The revolver lost its firing pin")
+	TEST_ASSERT(restored_revolver.pin.loc == restored_revolver, "The revolver's firing pin is not inside the gun")
+	TEST_ASSERT_NOTNULL(restored_revolver.magazine, "The revolver lost its cylinder")
+	TEST_ASSERT(restored_revolver.magazine.loc == restored_revolver, "The revolver's cylinder is not inside the gun")

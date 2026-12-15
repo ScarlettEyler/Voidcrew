@@ -75,6 +75,10 @@
 
 	var/obj/item/wrench/player_test/held_wrench = new(human)
 	TEST_ASSERT(human.put_in_hand(held_wrench, 1, TRUE), "Could not put the wrench in a hand")
+	var/obj/item/gun/ballistic/revolver/mateba/carried_revolver = new(human)
+	TEST_ASSERT_NOTNULL(carried_revolver.pin, "The test revolver has no firing pin")
+	TEST_ASSERT_NOTNULL(carried_revolver.magazine, "The test revolver has no cylinder")
+	TEST_ASSERT(human.put_in_hand(carried_revolver, 2, TRUE), "Could not put the revolver in the second hand")
 
 	var/obj/item/implant/mindshield/implant = new()
 	TEST_ASSERT(implant.implant(human, null, TRUE, TRUE), "Could not implant the mindshield")
@@ -161,6 +165,12 @@
 	TEST_ASSERT_NOTNULL(locate(/obj/item/wrench/player_test) in restored_backpack, "The backpack wrench was not restored")
 	TEST_ASSERT(istype(restored.l_store, /obj/item/pen), "The pocket pen was not restored")
 	TEST_ASSERT(istype(restored.held_items[1], /obj/item/wrench/player_test), "The held wrench was not restored")
+	var/obj/item/gun/ballistic/revolver/mateba/restored_revolver = restored.held_items[2]
+	TEST_ASSERT(istype(restored_revolver), "The held revolver was not restored")
+	TEST_ASSERT_NOTNULL(restored_revolver.pin, "The restored revolver lost its firing pin")
+	TEST_ASSERT(restored_revolver.pin && restored_revolver.pin.loc == restored_revolver, "The restored revolver's firing pin is not inside the gun")
+	TEST_ASSERT_NOTNULL(restored_revolver.magazine, "The restored revolver lost its cylinder")
+	TEST_ASSERT(restored_revolver.magazine && restored_revolver.magazine.loc == restored_revolver, "The restored revolver's cylinder is not inside the gun")
 
 	TEST_ASSERT_NOTNULL(locate(/obj/item/implant/mindshield) in restored.implants, "The implant was not restored")
 	TEST_ASSERT(restored.has_quirk(/datum/quirk/freerunning), "The quirk was not restored")
