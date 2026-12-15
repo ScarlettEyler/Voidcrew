@@ -107,7 +107,9 @@
 	site.derelict_state = "ready" // DERELICT_STATE_READY (pinned, not built)
 	TEST_ASSERT_NULL(site.identified_contact_name(null), "A built derelict still answers a name through identified_contact_name")
 
-/// T1.5: F3, an unclaimed derelict does not shelter a docked hull from the crewless clock; a claimed one does.
+/// T1.5: F3, an explicitly abandoned hull still takes the derelict clocks; an unclaimed
+/// derelict does not shelter it from them, a claimed one does. Ordinary player hulls are
+/// not put on the crewless clock at all (voidcrew_ship_no_afk_cleanup covers that).
 /datum/unit_test/voidcrew_derelict_hull_clocks
 	parent_type = /datum/unit_test/voidcrew_derelict
 	var/obj/structure/overmap/ship/ship
@@ -135,6 +137,7 @@
 	ship.state = "idle" // OVERMAP_SHIP_IDLE; fork defines follow unit test includes.
 	ship.ship_team = new /datum/team/voidcrew // no members: has_active_crew() must read FALSE
 	ship.ship_team.ship = ship
+	ship.abandoned = TRUE // explicitly abandoned, so its cleanup clocks must still run
 
 	ship.docked = site // dormant derelict
 	ship.crewless_since = world.time - 1 MINUTES

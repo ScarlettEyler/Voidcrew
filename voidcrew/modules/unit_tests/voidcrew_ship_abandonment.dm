@@ -168,3 +168,32 @@
 	crewmember.forceMove(hangar)
 	TEST_ASSERT(ship.has_active_crew(), "Away crew on the hull's level outside a hangar facility must still count")
 	crewmember.mock_client = null
+
+/// A player ship with no active crew is not an AFK cleanup target: no force-undock,
+/// no abandonment and no despawn from the derelict sweep.
+/obj/structure/overmap/ship/afk_cleanup_test
+	var/site_undock_attempted = FALSE
+
+/obj/structure/overmap/ship/afk_cleanup_test/check_dead_site_undock()
+	site_undock_attempted = TRUE
+	return TRUE
+
+/datum/unit_test/voidcrew_ship_no_afk_cleanup
+
+/datum/unit_test/voidcrew_ship_no_afk_cleanup/Run()
+	var/obj/structure/overmap/ship/afk_cleanup_test/ship = allocate(/obj/structure/overmap/ship/afk_cleanup_test)
+	ship.ship_team = new /datum/team/voidcrew
+	ship.ship_team.ship = ship
+	ship.crewless_since = world.time - 60 MINUTES
+	ship.site_dead_since = world.time - 60 MINUTES
+	var/list/previous_ships = SSovermap.simulated_ships
+	SSovermap.simulated_ships = list(ship)
+	SSovermap.sweep_derelicts()
+	SSovermap.simulated_ships = previous_ships
+
+	TEST_ASSERT(!QDELETED(ship), "The derelict sweep despawned an empty player ship")
+	TEST_ASSERT(!ship.abandoned, "The derelict sweep abandoned an empty player ship")
+	TEST_ASSERT_EQUAL(ship.crewless_since, 0, "An empty player ship kept a crewless clock")
+	TEST_ASSERT_EQUAL(ship.site_dead_since, 0, "An empty player ship kept a site-undock clock")
+	TEST_ASSERT(!ship.site_undock_attempted, "The sweep started a force-undock on an empty player ship")
+
