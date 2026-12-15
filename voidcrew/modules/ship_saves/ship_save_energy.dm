@@ -44,18 +44,25 @@
 					"type" = "[store_part.type]",
 					"charge" = checkpoint_power_store_charge_text(store_part.charge),
 				))
+	// Both the var list and a by-name lookup are expensive per atom, and most atoms hold no
+	// cell at all, so the names are checked against the cached per-type set first.
+	var/list/holder_var_names = checkpoint_var_names(holder)
+	var/list/cell_vars = list()
 	for(var/var_name in list("cell", "battery", "internal_cell", "power_cell"))
-		if(!(var_name in holder.vars))
-			continue
-		var/direct = holder.vars[var_name]
-		if(!istype(direct, /obj/item/stock_parts/power_store))
-			continue
-		var/obj/item/stock_parts/power_store/store_direct = direct
-		cells += list(list(
-			"where" = var_name,
-			"type" = "[store_direct.type]",
-			"charge" = checkpoint_power_store_charge_text(store_direct.charge),
-		))
+		if(holder_var_names[var_name])
+			cell_vars += var_name
+	if(length(cell_vars))
+		var/list/holder_vars = holder.vars
+		for(var/var_name in cell_vars)
+			var/direct = holder_vars[var_name]
+			if(!istype(direct, /obj/item/stock_parts/power_store))
+				continue
+			var/obj/item/stock_parts/power_store/store_direct = direct
+			cells += list(list(
+				"where" = var_name,
+				"type" = "[store_direct.type]",
+				"charge" = checkpoint_power_store_charge_text(store_direct.charge),
+			))
 	if(length(cells))
 		data["cells"] = cells
 	return length(data) ? data : null
@@ -102,7 +109,7 @@
 					continue
 				store.charge = charge
 				continue
-			if(!istext(where) || !(where in holder.vars))
+			if(!istext(where) || !(where in checkpoint_var_names(holder)))
 				continue
 			var/existing = holder.vars[where]
 			var/obj/item/stock_parts/power_store/store_existing

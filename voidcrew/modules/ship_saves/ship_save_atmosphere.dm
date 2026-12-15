@@ -95,11 +95,14 @@ GLOBAL_LIST_INIT(checkpoint_gas_var_names, list(
 /datum/ship_checkpoint/proc/capture_atom_gas(atom/holder)
 	if(!preserve_fixtures || QDELETED(holder) || !is_type_in_typecache(holder, GLOB.checkpoint_gas_holder_types))
 		return null
-	var/list/atom_vars = holder.vars
-	var/list/out = list()
+	var/list/atom_var_names = checkpoint_var_names(holder)
+	var/list/gas_vars = list()
 	for(var/gas_var in GLOB.checkpoint_gas_var_names)
-		if(!(gas_var in atom_vars))
-			continue
+		if(atom_var_names[gas_var])
+			gas_vars += gas_var
+	var/list/out = list()
+	var/list/atom_vars = length(gas_vars) ? holder.vars : null
+	for(var/gas_var in gas_vars)
 		var/value = atom_vars[gas_var]
 		if(istype(value, /datum/gas_mixture))
 			var/list/record = checkpoint_gas_mixture_record(value)
@@ -153,8 +156,9 @@ GLOBAL_LIST_INIT(checkpoint_gas_var_names, list(
 					mixture = new /datum/gas_mixture(200)
 					component.airs[index] = mixture
 				checkpoint_restore_gas_mixture(mixture, record)
+	var/list/restore_var_names = checkpoint_var_names(holder)
 	for(var/gas_var in list("air_contents", "absorbed_gasmix", "air_temporary", "internal_air"))
-		if(!(gas_var in atom_vars))
+		if(!restore_var_names[gas_var])
 			continue
 		var/list/record = gas[gas_var]
 		if(!islist(record))
