@@ -310,6 +310,7 @@
 #include "voidcrew_ship_saves_resources.dm"
 #include "voidcrew_ship_saves_accounts.dm"
 #include "voidcrew_ship_saves_db_autosave.dm"
+#include "voidcrew_ship_saves_atmosphere.dm"
 #ifdef SHIP_SAVE_ALL_MACHINES
 #include "voidcrew_ship_saves_all_machines.dm"
 #endif
