@@ -57,6 +57,9 @@
 	var/obj/item/clothing/under/color/grey/uniform = new(human)
 	TEST_ASSERT(human.equip_to_slot_if_possible(uniform, ITEM_SLOT_ICLOTHING, FALSE, TRUE, FALSE, TRUE, TRUE, TRUE), "Could not equip the jumpsuit")
 	TEST_ASSERT(human.equip_to_slot_if_possible(pda, ITEM_SLOT_ID, FALSE, TRUE, FALSE, TRUE, TRUE, TRUE), "Could not equip the PDA")
+	var/obj/item/clothing/shoes/clown_shoes/banana_shoes/shoes = new(human)
+	shoes.bananium.insert_amount_mat(150, /datum/material/bananium)
+	TEST_ASSERT(human.equip_to_slot_if_possible(shoes, ITEM_SLOT_FEET, FALSE, TRUE, FALSE, TRUE, TRUE, TRUE), "Could not equip the material-holding shoes")
 
 	var/obj/item/storage/backpack/backpack = new(human)
 	TEST_ASSERT(human.equip_to_slot_if_possible(backpack, ITEM_SLOT_BACK, FALSE, TRUE, FALSE, TRUE, TRUE, TRUE), "Could not equip the backpack")
@@ -146,6 +149,9 @@
 	TEST_ASSERT_EQUAL(restored_id.assignment, "Scientist", "The ID assignment was lost")
 	TEST_ASSERT_EQUAL(restored_id.registered_name, "Saved Player", "The ID name was lost")
 	TEST_ASSERT(("Bridge" in restored_id.access) && ("Medbay" in restored_id.access), "The ID access was lost")
+	var/obj/item/clothing/shoes/clown_shoes/banana_shoes/restored_shoes = restored.get_item_by_slot(ITEM_SLOT_FEET)
+	TEST_ASSERT(istype(restored_shoes), "The material-holding shoes were not restored")
+	TEST_ASSERT_EQUAL(restored_shoes.bananium.get_material_amount(/datum/material/bananium), 150, "The shoes lost their bananium")
 
 	var/obj/item/storage/backpack/restored_backpack = restored.get_item_by_slot(ITEM_SLOT_BACK)
 	TEST_ASSERT(istype(restored_backpack), "The backpack was not restored")
