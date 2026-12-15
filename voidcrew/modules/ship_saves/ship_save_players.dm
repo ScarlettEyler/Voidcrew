@@ -261,6 +261,13 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 	var/list/resources = checkpoint_capture_material_resources(item)
 	if(!isnull(resources))
 		node["resources"] = resources
+	if(preserve_fixtures)
+		var/list/energy = capture_atom_energy(item)
+		if(!isnull(energy))
+			node["energy"] = energy
+		var/list/gas = capture_atom_gas(item)
+		if(!isnull(gas))
+			node["gas"] = gas
 	if(istype(item, /obj/item/card/id))
 		var/obj/item/card/id/card = item
 		var/account_key = capture_checkpoint_card_account(card)
@@ -342,6 +349,10 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 				item.reagents.add_reagent(reagent_type, volume)
 	checkpoint_restore_material_resources(item, node["resources"])
 	checkpoint_restore_card_account(item, node)
+	if(islist(node["energy"]))
+		restore_atom_energy(item, node["energy"])
+	if(islist(node["gas"]))
+		restore_atom_gas(item, node["gas"])
 	var/list/children = node["items"]
 	// The fresh item may have stocked itself on creation (a full belt, a boxed kit). The saved
 	// tree is the truth: wipe what Initialize filled in before the saved contents go back,

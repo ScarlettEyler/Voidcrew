@@ -37,6 +37,9 @@
 				var/obj/machinery/door/door = machine
 				door.req_access = null
 				door.req_one_access = null
+	// Air and gas networks are restored now, while SSair is still paused. Waiting for the
+	// contents timer would let machines process for two seconds on the map's default gas.
+	blueprint.restore_gas_environment(loaded)
 	// An autosave puts what was inside closets, machines and pots back a moment later, once
 	// every machine and component has finished initializing. Applied here instead, closets
 	// ran their stock logic on top of the restored items and the range replaced its pot.

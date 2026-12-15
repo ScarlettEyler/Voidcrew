@@ -237,6 +237,9 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		"players" = snapshot.players,
 		"mobs" = snapshot.mobs,
 		"accounts" = snapshot.accounts,
+		"turf_gas" = snapshot.turf_gas,
+		"gas_atoms" = snapshot.gas_atoms,
+		"gas_networks" = snapshot.gas_networks,
 	))
 
 /**
@@ -280,6 +283,12 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		snapshot.mobs = data["mobs"]
 	if(islist(data["accounts"]))
 		snapshot.accounts = data["accounts"]
+	if(islist(data["turf_gas"]))
+		snapshot.turf_gas = data["turf_gas"]
+	if(islist(data["gas_atoms"]))
+		snapshot.gas_atoms = data["gas_atoms"]
+	if(islist(data["gas_networks"]))
+		snapshot.gas_networks = data["gas_networks"]
 	for(var/list/room in data["rooms"])
 		var/room_type = text2path(room["type"])
 		if(!ispath(room_type, /area))

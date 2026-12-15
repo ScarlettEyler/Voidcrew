@@ -133,6 +133,12 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/list/mobs = list()
 	/// Bank account records owned by the ship and its saved crew/cards. See ship_save_accounts.dm.
 	var/list/accounts = list()
+	/// Air in the hull's open tiles, keyed by local coordinates. See ship_save_atmosphere.dm.
+	var/list/turf_gas = list()
+	/// Gas held by top-level atmos components, tanks, portable gas stock and the supermatter.
+	var/list/gas_atoms = list()
+	/// Shared pipeline gas, identified by a representative pipe or component.
+	var/list/gas_networks = list()
 	/// Prefix for the account keys generated while this snapshot is captured.
 	var/account_key_prefix
 	/// The source ship's account during capture, so card references identify it as the ship account.
@@ -150,6 +156,9 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	players = null
 	mobs = null
 	accounts = null
+	turf_gas = null
+	gas_atoms = null
+	gas_networks = null
 	ship_account_ref = null
 	return ..()
 
@@ -165,6 +174,10 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 		if(is_type_in_typecache(object, GLOB.outpost_checkpoint_excluded))
 			return FALSE
 		return TRUE
+	// A running-round autosave is a continuation, not a paid hull: keep the portable gas
+	// stock and the supermatter that the paid-checkpoint filter deliberately leaves out.
+	if(preserve_fixtures && (istype(object, /obj/machinery/portable_atmospherics) || istype(object, /obj/machinery/power/supermatter_crystal)))
+		return TRUE
 	return ship_save_keeps_object(object)
 
 /// Preserve placement and construction settings; inventories are never serialized.
@@ -177,7 +190,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/list/atom_vars = object.vars
 	if(ismachinery(object))
 		var/obj/machinery/machine = object
-		saved_type = machine.checkpoint_type()
+		saved_type = checkpoint_saved_machine_type(machine)
 		if(istype(machine, /obj/machinery/power/smes))
 			keys += list("input_level", "output_level")
 		if(istype(machine, /obj/machinery/power))
@@ -289,6 +302,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 	var/list/headers = list()
 	var/list/header_keys = list()
 	var/list/columns = list()
+	var/list/seen_pipelines = list()
 	var/ports_found = 0
 	for(var/local_x in 1 to width)
 		var/list/column = list()
@@ -328,8 +342,11 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 						atoms += atom_text(object)
 						// Anything holding items or reagents (crates, grinders, pots) keeps them.
 						capture_contents_tree(object, local_x, local_y)
+						capture_top_level_gas(object, local_x, local_y, seen_pipelines)
 				atoms += atom_text(tile)
 				atoms += "[room.type]"
+				if(preserve_fixtures)
+					capture_turf_gas(tile, local_x, local_y)
 				if(log_skipped_items || preserve_fixtures)
 					capture_turf_decals(tile, local_x, local_y)
 			var/header = "(\n[atoms.Join(",\n")])\n"
@@ -417,7 +434,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 /datum/ship_checkpoint/proc/holder_saved_type(atom/holder)
 	if(ismachinery(holder))
 		var/obj/machinery/machine = holder
-		return machine.checkpoint_type()
+		return checkpoint_saved_machine_type(machine)
 	if(istype(holder, /obj/structure/closet/emcloset))
 		return /obj/structure/closet/ship_emergency
 	return holder.type
@@ -425,7 +442,7 @@ GLOBAL_LIST_INIT(outpost_checkpoint_refused_terrain, typecacheof(list(
 /// Items and reagents held INSIDE something ? a crate, a grinder, a pot ? which the tile grid
 /// cannot express. Stored as a tree per holder and put back after the map has loaded.
 /datum/ship_checkpoint/proc/capture_contents_tree(atom/holder, local_x, local_y)
-	var/list/node = contents_node(holder)
+	var/list/node = contents_node(holder, FALSE)
 	if(!node)
 		return
 	var/holder_type = holder_saved_type(holder)
@@ -469,7 +486,7 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		cache[type_key] = names
 	return names
 
-/datum/ship_checkpoint/proc/contents_node(atom/holder)
+/datum/ship_checkpoint/proc/contents_node(atom/holder, include_gas = TRUE)
 	var/list/children = list()
 	var/list/stored = list()
 	for(var/atom/movable/thing as anything in holder.contents)
@@ -531,11 +548,15 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 					children += list(child)
 	var/list/held_reagents = capture_reagents(holder)
 	var/list/held_resources = preserve_fixtures ? checkpoint_capture_material_resources(holder) : null
+	var/list/held_energy = preserve_fixtures ? capture_atom_energy(holder) : null
+	// Top-level objects get their gas through gas_atoms, restored while SSair is paused.
+	// Items nested in a container or a player are restored with the contents tree.
+	var/list/held_gas = preserve_fixtures && include_gas ? capture_atom_gas(holder) : null
 	var/card_account_key
 	if(istype(holder, /obj/item/card/id))
 		var/obj/item/card/id/card = holder
 		card_account_key = capture_checkpoint_card_account(card)
-	if(!length(children) && !length(held_reagents) && isnull(held_resources) && isnull(card_account_key))
+	if(!length(children) && !length(held_reagents) && isnull(held_resources) && isnull(card_account_key) && isnull(held_energy) && isnull(held_gas))
 		return null
 	var/list/node = list(
 		"reagents" = held_reagents,
@@ -543,6 +564,10 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 	)
 	if(!isnull(held_resources))
 		node["resources"] = held_resources
+	if(!isnull(held_energy))
+		node["energy"] = held_energy
+	if(!isnull(held_gas))
+		node["gas"] = held_gas
 	if(card_account_key)
 		node["account"] = card_account_key
 	return node
@@ -561,9 +586,9 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 		values["amount"] = stack.amount
 		if(stack.material_type)
 			values["material_type"] = "[stack.material_type]"
-	if(istype(holder, /obj/item/stock_parts/power_store/cell))
-		var/obj/item/stock_parts/power_store/cell = holder
-		values["charge"] = cell.charge
+	if(istype(holder, /obj/item/stock_parts/power_store))
+		var/obj/item/stock_parts/power_store/store = holder
+		values["charge"] = store.charge
 	if(istype(holder, /obj/item/card/id))
 		var/obj/item/card/id/card = holder
 		values["assignment"] = card.assignment
@@ -818,6 +843,10 @@ GLOBAL_LIST_INIT(checkpoint_state_skip_vars, list(
 	var/static/restore_log_lines = 0
 	var/restored = 0
 	checkpoint_restore_card_account(holder, node)
+	if(islist(node["gas"]))
+		restore_atom_gas(holder, node["gas"])
+	if(islist(node["energy"]))
+		restore_atom_energy(holder, node["energy"])
 	if(node["authoritative"] && holder_is_clearable(holder))
 		clear_holder_contents(holder)
 	var/list/reagent_data = node["reagents"]
