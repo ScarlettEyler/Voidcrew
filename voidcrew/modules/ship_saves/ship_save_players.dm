@@ -563,12 +563,17 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 		dna.mutation_index = data["mutation_index"].Copy()
 	if(islist(data["default_mutation_genes"]))
 		dna.default_mutation_genes = data["default_mutation_genes"].Copy()
+	// Removing the monkification mutation would humanize a monkey while it is still alive.
+	var/old_stat = human.stat
+	human.stat = DEAD
 	dna.remove_all_mutations()
+	human.stat = old_stat
 	if(islist(data["mutations"]))
 		for(var/list/entry as anything in data["mutations"])
 			var/mutation_type = text2path("[entry["type"]]")
-			if(ispath(mutation_type, /datum/mutation) && isnum(entry["sources"]) && entry["sources"])
-				dna.add_mutation(mutation_type, entry["sources"])
+			var/mutation_sources = entry["sources"]
+			if(ispath(mutation_type, /datum/mutation) && mutation_sources && (isnum(mutation_sources) || islist(mutation_sources)))
+				dna.add_mutation(mutation_type, mutation_sources)
 
 /proc/apply_saved_player_appearance(mob/living/carbon/human/human, list/data)
 	if(istext(data["name"]))

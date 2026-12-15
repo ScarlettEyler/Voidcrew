@@ -88,5 +88,17 @@
 			creature.dir = entry["dir"]
 		if(isnum(entry["stat"]))
 			creature.stat = entry["stat"]
+		if(creature.stat == DEAD)
+			if(istype(creature, /mob/living/basic))
+				var/mob/living/basic/basic_creature = creature
+				basic_creature.health = 0
+				basic_creature.look_dead()
+			else if(istype(creature, /mob/living/simple_animal))
+				var/mob/living/simple_animal/simple_creature = creature
+				simple_creature.health = 0
+				simple_creature.icon_state = simple_creature.icon_dead
+				if(simple_creature.flip_on_death)
+					simple_creature.transform = simple_creature.transform.Turn(180)
+				ADD_TRAIT(simple_creature, TRAIT_UNDENSE, BASIC_MOB_DEATH_TRAIT)
 		restored++
 	return restored
