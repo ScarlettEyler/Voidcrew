@@ -78,6 +78,22 @@
 	else if(href_list["gamemode_panel"])
 		dynamic_panel(usr)
 
+	else if(href_list["ship_autosave"])
+		if(!check_rights(0))
+			return
+		var/list/result = GLOB.ship_saves.autosave_all()
+		if(isnull(result))
+			to_chat(usr, span_warning("A ship autosave pass is already running."), confidential = TRUE)
+			return
+		if(result["offline"])
+			to_chat(usr, span_warning("Ship autosave skipped: the database is offline."), confidential = TRUE)
+			return
+		var/saved = result["saved"]
+		var/skipped = result["skipped"]
+		log_admin("[key_name(usr)] forced a ship autosave: [saved] saved, [skipped] skipped.")
+		message_admins(span_adminnotice("[key_name_admin(usr)] forced a ship autosave: [saved] saved, [skipped] skipped."))
+		to_chat(usr, span_notice("Ship autosave: [saved] saved, [skipped] skipped."), confidential = TRUE)
+
 	else if(href_list["call_shuttle"])
 		if(!check_rights(R_ADMIN))
 			return

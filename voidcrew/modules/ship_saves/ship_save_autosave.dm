@@ -19,10 +19,12 @@
 #define SHIP_AUTOSAVE_SLOT (SHIP_SAVE_SLOTS + 1)
 
 /datum/ship_saves
-	/// world.time of the last completed autosave pass.
+	/// world.time when the last autosave pass started.
 	var/last_autosave = 0
 	/// Autosave passes that ran this round, for the log.
 	var/autosave_passes = 0
+	/// True while a pass is capturing ships, so a scheduled or forced pass cannot overlap it.
+	var/autosave_running = FALSE
 
 /// Runs every second from SSovermap.fire() and does the work only when the interval has passed.
 /datum/ship_saves/proc/autosave_tick()
@@ -33,13 +35,13 @@
 	autorestore_process()
 	if(!SSticker?.IsRoundInProgress())
 		return
+	if(autosave_running)
+		return
 	var/interval = CONFIG_GET(number/ship_autosave_minutes)
 	if(!interval)
 		return
 	if(world.time - last_autosave < interval MINUTES)
 		return
-	last_autosave = world.time
-	autosave_passes++
 	autosave_all()
 
 /**
@@ -48,11 +50,20 @@
  * The save is filed under the crew leader's ckey, so the same player picks it back up
  * after a restart. A ship that cannot be captured is logged and skipped, not aborted:
  * one bad hull must not stop the rest of the fleet from being saved.
+ *
+ * Returns list("saved", "skipped", "offline"), or null if another pass is already running.
  */
 /datum/ship_saves/proc/autosave_all()
+	if(autosave_running)
+		return null
+	autosave_running = TRUE
+	// The interval runs from the start of every pass, whether the clock or an admin started it.
+	last_autosave = world.time
+	autosave_passes++
 	if(!GLOB.ship_save_store.online())
 		log_game("SHIP AUTOSAVE: skipped, the database is offline.")
-		return
+		autosave_running = FALSE
+		return list("saved" = 0, "skipped" = 0, "offline" = TRUE)
 	var/saved = 0
 	var/skipped = 0
 	for(var/obj/structure/overmap/ship/ship as anything in SSovermap.simulated_ships)
@@ -68,6 +79,8 @@
 			continue
 		saved++
 	log_game("SHIP AUTOSAVE: pass #[autosave_passes] saved [saved] ship(s), skipped [skipped].")
+	autosave_running = FALSE
+	return list("saved" = saved, "skipped" = skipped, "offline" = FALSE)
 
 /// The ckey the save is filed under: the crew's leader, or any rostered member.
 /datum/ship_saves/proc/autosave_owner_ckey(datum/voidcrew_crew_record/crew, obj/structure/overmap/ship/ship)

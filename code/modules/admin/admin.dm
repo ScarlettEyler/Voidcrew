@@ -22,6 +22,7 @@
 	var/dat
 
 	dat += "<a href='byond://?src=[REF(src)];[HrefToken()];gamemode_panel=1'>Dynamic Panel</a><BR>"
+	dat += "<A href='byond://?src=[REF(src)];[HrefToken()];ship_autosave=1'>Force Ship Autosave</A><BR>"
 	dat += "<hr/>"
 	dat += {"
 		<A href='byond://?src=[REF(src)];[HrefToken()];create_object=1'>Create Object</A><br>
