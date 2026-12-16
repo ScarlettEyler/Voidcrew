@@ -13,6 +13,9 @@
 /datum/alt_player_spatial_policy/checkpoint_wait/choose_greedy_action(role, list/input)
 	return 10
 
+/datum/alt_player_spatial_policy/checkpoint_wait/uses_teacher(role)
+	return FALSE
+
 /// Deterministic test policy: both adjacent combatants attack without moving.
 /datum/alt_player_spatial_policy/checkpoint_attack
 	save_enabled = FALSE
@@ -22,6 +25,9 @@
 
 /datum/alt_player_spatial_policy/checkpoint_attack/choose_greedy_action(role, list/input)
 	return 9
+
+/datum/alt_player_spatial_policy/checkpoint_attack/uses_teacher(role)
+	return FALSE
 
 /datum/unit_test/voidcrew_alt_player_event
 	var/obj/structure/overmap/ship/ship
@@ -418,6 +424,30 @@
 	TEST_ASSERT(islist(data["maps"]) && length(data["maps"]) >= length(GLOB.alt_player_training_maps) + 1, "The control panel has no map choices")
 	TEST_ASSERT(islist(data["policy"]) && data["policy"]["kill_episodes"] >= 0 && data["policy"]["survive_episodes"] >= 0, "The control panel has no policy statistics")
 	TEST_ASSERT(islist(data["settings"]) && islist(data["arenas"]), "The control panel is missing settings or arena data")
+
+/// Behaviour cloning must raise the probability of a demonstrated action.
+/datum/unit_test/voidcrew_alt_player_demonstration/Run()
+	var/datum/alt_player_spatial_policy/policy = new
+	policy.save_enabled = FALSE
+	policy.load_policy()
+	policy.reset_models()
+	var/list/observation = list()
+	for(var/index in 1 to 36)
+		observation += ((index * 5) % 13) / 12
+	var/list/forward = policy.forward_with_hidden("kill", observation)
+	TEST_ASSERT(islist(forward) && islist(forward[1]), "The policy could not score a demonstration observation")
+	var/list/probabilities = policy.softmax(forward[1])
+	TEST_ASSERT_EQUAL(length(probabilities), 10, "Unexpected policy action count")
+	var/action = 1
+	for(var/index in 2 to length(probabilities))
+		if(probabilities[index] < probabilities[action])
+			action = index
+	var/probability_before = probabilities[action]
+	TEST_ASSERT(policy.update_from_demonstration("kill", list(list(observation, action)), 0.05, 3), "The demonstration update failed")
+	var/list/after_forward = policy.forward_with_hidden("kill", observation)
+	var/list/after_probabilities = policy.softmax(after_forward[1])
+	TEST_ASSERT(after_probabilities[action] > probability_before, "Demonstration training did not increase the target action probability")
+	TEST_ASSERT(policy.uses_teacher("kill"), "A one-episode model should still be in teacher warm-up")
 
 /// A complete timed episode on the real arena must tick the low-level controller
 /// and update its policy when the event ends, without touching the shared weights.

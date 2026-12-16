@@ -34,11 +34,21 @@ type Live = {
   finished: boolean;
 };
 
+type Control = {
+  arena: number;
+  side: string;
+  role: string;
+  steps: number;
+};
+
 type Data = {
   policy: {
     episodes: number;
     kill_episodes: number;
     survive_episodes: number;
+    kill_teacher: boolean;
+    survive_teacher: boolean;
+    teacher_episodes: number;
   };
   settings: {
     map_choice: string;
@@ -55,6 +65,7 @@ type Data = {
   notice: string;
   arenas: Arena[];
   live: Live | null;
+  controlled: Control | null;
 };
 
 const goalOptions: Option[] = [
@@ -75,6 +86,7 @@ export function AltPlayerControl(props) {
     notice,
     arenas,
     live,
+    controlled,
   } = data;
 
   return (
@@ -92,6 +104,16 @@ export function AltPlayerControl(props) {
             </LabeledList.Item>
             <LabeledList.Item label="Survive role episodes">
               {policy.survive_episodes}
+            </LabeledList.Item>
+            <LabeledList.Item label="Heuristic warm-up">
+              kill{' '}
+              {policy.kill_teacher
+                ? `on (${policy.kill_episodes}/${policy.teacher_episodes})`
+                : 'done'}
+              , survive{' '}
+              {policy.survive_teacher
+                ? `on (${policy.survive_episodes}/${policy.teacher_episodes})`
+                : 'done'}
             </LabeledList.Item>
           </LabeledList>
           <Stack mt={1}>
@@ -116,6 +138,23 @@ export function AltPlayerControl(props) {
             </Stack.Item>
           </Stack>
         </Section>
+
+        {controlled && (
+          <Section title="Demonstration">
+            <NoticeBox info>
+              You control arena #{controlled.arena} ({controlled.side},{' '}
+              {controlled.role}). {controlled.steps} actions recorded. Move with
+              normal movement keys and click the opponent to attack; the role
+              learns by imitation at episode end.
+            </NoticeBox>
+            <Button
+              icon="person-walking"
+              onClick={() => act('release_control')}
+            >
+              Release control
+            </Button>
+          </Section>
+        )}
 
         <Section title="Training">
           <LabeledList>
@@ -211,6 +250,34 @@ export function AltPlayerControl(props) {
                     onClick={() => act('stop_arena', { index: arena.index })}
                   >
                     Stop
+                  </Button>
+                </Stack.Item>
+                <Stack.Item>
+                  <Button
+                    icon="gamepad"
+                    color="good"
+                    onClick={() =>
+                      act('take_control', {
+                        index: arena.index,
+                        side: 'owner',
+                      })
+                    }
+                  >
+                    Play owner
+                  </Button>
+                </Stack.Item>
+                <Stack.Item>
+                  <Button
+                    icon="gamepad"
+                    color="good"
+                    onClick={() =>
+                      act('take_control', {
+                        index: arena.index,
+                        side: 'alt',
+                      })
+                    }
+                  >
+                    Play alt
                   </Button>
                 </Stack.Item>
               </Stack>

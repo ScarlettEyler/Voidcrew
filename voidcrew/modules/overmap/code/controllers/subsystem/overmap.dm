@@ -102,6 +102,8 @@ SUBSYSTEM_DEF(overmap)
 	)
 
 /datum/controller/subsystem/overmap/Initialize(start_timeofday)
+	if(world.params["alt-player-training"])
+		return SS_INIT_SUCCESS
 	RegisterSignal(SSticker, COMSIG_TICKER_ROUND_STARTING, PROC_REF(arm_round_end))
 	create_map()
 	setup_sun()
@@ -125,6 +127,8 @@ SUBSYSTEM_DEF(overmap)
  * This polling loop has been removed for ~750x performance improvement
  */
 /datum/controller/subsystem/overmap/fire(resumed)
+	if(world.params["alt-player-training"])
+		return
 	// Clean up deleted ships from the list
 	for(var/obj/structure/overmap/ship/ship as anything in simulated_ships)
 		if(QDELETED(ship))

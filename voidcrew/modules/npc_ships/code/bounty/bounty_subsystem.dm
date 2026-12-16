@@ -32,12 +32,16 @@ SUBSYSTEM_DEF(bounty)
 	var/next_pirate_bounty_at = 0
 
 /datum/controller/subsystem/bounty/Initialize()
+	if(world.params["alt-player-training"])
+		return SS_INIT_SUCCESS
 	// SSnpc_ships is a dependency, so pirates are already spawned
 	generate_initial_bounties()
 	bounties_initialized = TRUE
 	return SS_INIT_SUCCESS
 
 /datum/controller/subsystem/bounty/fire(resumed)
+	if(world.params["alt-player-training"])
+		return
 	rotate_pirate_bounties()
 
 /**

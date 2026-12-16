@@ -28,6 +28,9 @@
 #define ALT_PLAYER_EULER 2.718281828459045
 #define ALT_PLAYER_SPATIAL_HIDDEN_ONE 32
 #define ALT_PLAYER_SPATIAL_HIDDEN_TWO 32
+/// Before a role model has this many episodes it follows the built-in
+/// approach/attack teacher and learns from it by imitation.
+#define ALT_PLAYER_TEACHER_EPISODES 20
 
 GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, new)
 
@@ -118,6 +121,11 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 	var/list/model = get_model(role)
 	return model["layers"]
 
+/// True while a role should use the built-in teacher instead of sampled policy.
+/datum/alt_player_spatial_policy/proc/uses_teacher(role)
+	var/list/model = get_model(role)
+	return (text2num("[model["episodes"]]") || 0) < ALT_PLAYER_TEACHER_EPISODES
+
 /datum/alt_player_spatial_policy/proc/reset_models()
 	load_policy()
 	for(var/role in list(ALT_PLAYER_GOAL_KILL, ALT_PLAYER_GOAL_SURVIVE))
@@ -152,6 +160,44 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 		if(layer_index == layer_count - 1)
 			hidden = next
 	return list(current, hidden)
+
+/// Full forward pass for supervised/backprop updates. activations[1] is the
+/// input, activations[layer+1] is that layer's activation, and
+/// pre_activations[layer] is its pre-ReLU sum.
+/datum/alt_player_spatial_policy/proc/forward_layers(role, list/input)
+	var/list/layers = get_layers(role)
+	if(!length(layers) || !islist(input))
+		return null
+	var/list/activations = list(input)
+	var/list/pre_activations = list()
+	var/list/current = input
+	var/layer_count = length(layers)
+	for(var/layer_index in 1 to layer_count)
+		var/list/layer = layers[layer_index]
+		var/list/weights = layer["weights"]
+		var/list/bias = layer["bias"]
+		if(!islist(weights) || !islist(bias))
+			return null
+		var/list/next = list()
+		var/list/pre = list()
+		for(var/row_index in 1 to length(weights))
+			var/list/row = weights[row_index]
+			var/sum = bias[row_index]
+			for(var/column in 1 to min(length(row), length(current)))
+				sum += row[column] * current[column]
+			pre += sum
+			if(layer_index < layer_count && sum < 0)
+				sum = 0
+			next += sum
+		pre_activations += list(pre)
+		current = next
+		activations += list(next)
+	return list(
+		"logits" = current,
+		"activations" = activations,
+		"pre_activations" = pre_activations,
+		"layers" = layers,
+	)
 
 /datum/alt_player_spatial_policy/proc/softmax(list/logits)
 	var/max_logit = logits[1]
@@ -248,6 +294,80 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 				row[hidden_index] += learning_rate * gradient * hidden[hidden_index]
 			bias[output_index] += learning_rate * gradient
 		steps_used += 1
+	if(!steps_used)
+		return FALSE
+	model["episodes"] = (text2num("[model["episodes"]]") || 0) + 1
+	training_episodes++
+	save_policy()
+	return TRUE
+
+/**
+ * Supervised/behavior-cloning update from labelled observation/action pairs.
+ * Used for the built-in teacher warm-up and for human demonstrations.
+ */
+/datum/alt_player_spatial_policy/proc/update_from_demonstration(role, list/history, learning_rate = 0.01, epochs = 2)
+	role = role_name(role)
+	var/list/model = get_model(role)
+	var/list/layers = model["layers"]
+	if(!length(layers) || !length(history))
+		return FALSE
+	var/steps_used = 0
+	var/layer_count = length(layers)
+	for(var/epoch in 1 to epochs)
+		for(var/step_index in 1 to length(history))
+			var/list/step_history = history[step_index]
+			if(!islist(step_history))
+				continue
+			var/list/observation = step_history[1]
+			var/action = step_history[2]
+			if(!islist(observation) || !isnum(action))
+				continue
+			action = clamp(round(action), 1, output_size)
+			var/list/cache = forward_layers(role, observation)
+			if(!islist(cache) || !islist(cache["logits"]))
+				continue
+			var/list/probabilities = softmax(cache["logits"])
+			if(!length(probabilities))
+				continue
+			var/list/deltas = list()
+			for(var/delta_index in 1 to layer_count)
+				deltas += null
+			var/list/output_delta = list()
+			for(var/output_index in 1 to output_size)
+				output_delta += (output_index == action ? 1 : 0) - probabilities[output_index]
+			deltas[layer_count] = output_delta
+			// Compute hidden deltas before mutating any weights.
+			var/layer_index = layer_count - 1
+			while(layer_index >= 1)
+				var/list/next_layer = layers[layer_index + 1]
+				var/list/next_weights = next_layer["weights"]
+				var/list/next_delta = deltas[layer_index + 1]
+				var/list/pre = cache["pre_activations"][layer_index]
+				var/list/current_delta = list()
+				for(var/neuron_index in 1 to length(pre))
+					var/total = 0
+					for(var/next_index in 1 to length(next_weights))
+						var/list/row = next_weights[next_index]
+						if(neuron_index <= length(row))
+							total += next_delta[next_index] * row[neuron_index]
+					if(pre[neuron_index] <= 0)
+						total = 0
+					current_delta += clamp(total, -4, 4)
+				deltas[layer_index] = current_delta
+				layer_index--
+			for(var/update_index in 1 to layer_count)
+				var/list/layer = layers[update_index]
+				var/list/weights = layer["weights"]
+				var/list/bias = layer["bias"]
+				var/list/inputs = cache["activations"][update_index]
+				var/list/delta = deltas[update_index]
+				for(var/output_index in 1 to length(weights))
+					var/list/row = weights[output_index]
+					var/update = clamp(delta[output_index], -1, 1)
+					for(var/input_index in 1 to min(length(row), length(inputs)))
+						row[input_index] += learning_rate * update * inputs[input_index]
+					bias[output_index] += learning_rate * update
+			steps_used++
 	if(!steps_used)
 		return FALSE
 	model["episodes"] = (text2num("[model["episodes"]]") || 0) + 1

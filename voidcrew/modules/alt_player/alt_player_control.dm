@@ -19,6 +19,8 @@ GLOBAL_DATUM_INIT(alt_player_control, /datum/alt_player_control, new)
 	/// "random", "kill" or "survive".
 	var/goal_choice = "random"
 	var/notice = ""
+	/// The arena controller currently possessed by an admin, if any.
+	var/datum/ai_controller/alt_player_spatial/controlled_controller
 
 /datum/alt_player_control/ui_state(mob/user)
 	return ADMIN_STATE(R_ADMIN)
@@ -44,6 +46,11 @@ GLOBAL_DATUM_INIT(alt_player_control, /datum/alt_player_control, new)
 		if(current == index)
 			return arena
 	return null
+
+/datum/alt_player_control/proc/release_control()
+	if(controlled_controller && !QDELETED(controlled_controller))
+		controlled_controller.end_human_control()
+	controlled_controller = null
 
 /datum/alt_player_control/proc/get_map_options()
 	var/list/maps = list(list("value" = "random", "name" = "Random training map"))
@@ -154,6 +161,9 @@ GLOBAL_DATUM_INIT(alt_player_control, /datum/alt_player_control, new)
 		"episodes" = spatial.training_episodes,
 		"kill_episodes" = role_episodes[ALT_PLAYER_GOAL_KILL],
 		"survive_episodes" = role_episodes[ALT_PLAYER_GOAL_SURVIVE],
+		"kill_teacher" = spatial.uses_teacher(ALT_PLAYER_GOAL_KILL),
+		"survive_teacher" = spatial.uses_teacher(ALT_PLAYER_GOAL_SURVIVE),
+		"teacher_episodes" = ALT_PLAYER_TEACHER_EPISODES,
 	)
 	data["settings"] = list(
 		"map_choice" = map_choice,
@@ -168,6 +178,7 @@ GLOBAL_DATUM_INIT(alt_player_control, /datum/alt_player_control, new)
 	data["max_arenas"] = max(1, CONFIG_GET(number/alt_player_arena_max))
 	data["active_arenas"] = length(GLOB.alt_player_arenas)
 	data["notice"] = notice
+	data["controlled"] = null
 
 	data["arenas"] = list()
 	var/index = 0
@@ -200,6 +211,26 @@ GLOBAL_DATUM_INIT(alt_player_control, /datum/alt_player_control, new)
 			"alt_wins" = alt_wins,
 			"draws" = draws,
 		))
+
+	if(controlled_controller && !QDELETED(controlled_controller) && controlled_controller.human_controlled)
+		var/controlled_index = 0
+		var/current_index = 0
+		for(var/datum/alt_player_arena/arena as anything in GLOB.alt_player_arenas)
+			current_index++
+			if(arena.current_event && (arena.current_event.controller == controlled_controller || arena.current_event.owner_controller == controlled_controller))
+				controlled_index = current_index
+				break
+		if(controlled_index)
+			data["controlled"] = list(
+				"arena" = controlled_index,
+				"side" = controlled_controller.side,
+				"role" = controlled_controller.role,
+				"steps" = length(controlled_controller.demonstration_history),
+			)
+		else
+			controlled_controller = null
+	else if(controlled_controller)
+		controlled_controller = null
 
 	var/datum/alt_player_event/live = get_live_event()
 	if(live)
@@ -259,6 +290,39 @@ GLOBAL_DATUM_INIT(alt_player_control, /datum/alt_player_control, new)
 			if(arena?.center && !QDELETED(arena.center) && user)
 				user.forceMove(arena.center)
 				notice = "Moved to the selected arena."
+			return TRUE
+		if("take_control")
+			var/arena_index = text2num("[params["index"]]")
+			var/datum/alt_player_arena/arena = get_arena_by_index(arena_index)
+			var/side = "[params["side"]]"
+			if(!arena?.current_event)
+				notice = "That arena has no active duel to take control of."
+				return TRUE
+			var/datum/ai_controller/alt_player_spatial/target_controller = side == "owner" ? arena.current_event.owner_controller : arena.current_event.controller
+			if(!istype(target_controller))
+				notice = "That arena side has no spatial controller."
+				return TRUE
+			var/mob/controller_user = user
+			if(controlled_controller && !QDELETED(controlled_controller) && controlled_controller.human_controlled)
+				if(controlled_controller.human_original_mob)
+					controller_user = controlled_controller.human_original_mob
+				release_control()
+			else
+				release_control()
+			if(target_controller.begin_human_control(controller_user))
+				controlled_controller = target_controller
+				notice = "You control arena #[arena_index] ([side], [target_controller.role]). Move with normal keys and click the opponent to attack; the AI records your actions."
+				BLACKBOX_LOG_ADMIN_VERB("Alt-Player Demonstration")
+			else
+				notice = "Could not take control of that arena combatant."
+			return TRUE
+		if("release_control")
+			if(controlled_controller && !QDELETED(controlled_controller) && controlled_controller.human_controlled)
+				release_control()
+				notice = "Released the arena combatant; the AI continues the episode."
+			else
+				controlled_controller = null
+				notice = "No arena combatant is under human control."
 			return TRUE
 		if("start_live")
 			start_live_duel(user)

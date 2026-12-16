@@ -173,6 +173,8 @@ SUBSYSTEM_DEF(shuttle)
 	var/list/obj/machinery/computer/cargo/express/express_consoles = list()
 
 /datum/controller/subsystem/shuttle/Initialize()
+	if(world.params["alt-player-training"])
+		return SS_INIT_SUCCESS
 	order_number = rand(1, 9000)
 
 	var/list/pack_processing = subtypesof(/datum/supply_pack)
@@ -226,6 +228,8 @@ SUBSYSTEM_DEF(shuttle)
 		CHECK_TICK
 
 /datum/controller/subsystem/shuttle/fire()
+	if(world.params["alt-player-training"])
+		return
 	for(var/thing in mobile_docking_ports)
 		if(!thing)
 			mobile_docking_ports.Remove(thing)

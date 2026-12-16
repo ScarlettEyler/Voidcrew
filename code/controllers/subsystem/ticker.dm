@@ -149,7 +149,7 @@ SUBSYSTEM_DEF(ticker)
 	start_at = world.time + (CONFIG_GET(number/lobby_countdown) * (1 SECONDS))
 	round_start_time = start_at // May be changed later, but prevents the time from jumping back when the round actually starts
 	if(world.params["alt-player-training"])
-		start_immediately = TRUE
+		start_immediately = FALSE
 	if(CONFIG_GET(flag/randomize_shift_time))
 		gametime_offset = rand(0, 23) * (1 HOURS)
 	else if(CONFIG_GET(flag/shift_time_realtime))
@@ -160,6 +160,8 @@ SUBSYSTEM_DEF(ticker)
 	return SS_INIT_SUCCESS
 
 /datum/controller/subsystem/ticker/fire()
+	if(world.params["alt-player-training"])
+		return
 	switch(current_state)
 		if(GAME_STATE_STARTUP)
 			if(Master.initializations_finished_with_no_players_logged_in)

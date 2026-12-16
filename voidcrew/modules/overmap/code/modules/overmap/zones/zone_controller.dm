@@ -30,6 +30,8 @@ SUBSYSTEM_DEF(overmap_zones)
 	var/max_radius = 0
 
 /datum/controller/subsystem/overmap_zones/Initialize()
+	if(world.params["alt-player-training"])
+		return SS_INIT_SUCCESS
 	// Create the three zone datums
 	zone_green = new /datum/overmap_zone(ZONE_GREEN)
 	zone_yellow = new /datum/overmap_zone(ZONE_YELLOW)
