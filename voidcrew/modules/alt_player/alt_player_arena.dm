@@ -12,24 +12,17 @@
 
 GLOBAL_LIST_EMPTY(alt_player_arenas)
 
-/// Ready-made combat arenas from the deathmatch minigame. They bring cover, doors,
-/// lights and player-spawn landmarks, so the AI has to actually navigate.
-GLOBAL_LIST_INIT(alt_player_deathmatch_maps, list(
-	/datum/lazy_template/deathmatch/shooting_range,
-	/datum/lazy_template/deathmatch/maintenance,
-	/datum/lazy_template/deathmatch/the_brig,
-	/datum/lazy_template/deathmatch/backalley,
-	/datum/lazy_template/deathmatch/securing,
-))
-
-/// Open deathmatch arenas for the low-level policy. These have no doors that would
+/// Open deathmatch arenas for the spatial policy. These have no doors that would
 /// need a learned "open door" action; they still have cover, range and spawn separation.
 GLOBAL_LIST_INIT(alt_player_training_maps, list(
 	/datum/lazy_template/deathmatch/shooting_range,
 	/datum/lazy_template/deathmatch/ragecage,
 ))
+GLOBAL_LIST_INIT(alt_player_training_map_names, list(
+	/datum/lazy_template/deathmatch/shooting_range = "Shooting Range",
+	/datum/lazy_template/deathmatch/ragecage = "Ragecage",
+))
 // Sunrise is excluded: loading it reports its spawned animals on no-air turfs.
-// The high-level map list above is only for the visible arena and can still use big maps.
 
 /// Finds two adjacent free floor tiles in one area near center.
 /// Returns list(owner turf, alt turf) or null.
@@ -65,14 +58,11 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 	var/turf/alt_turf
 	var/mob/living/carbon/human/current_owner
 	var/datum/alt_player_event/current_event
-	var/datum/ai_controller/monkey/offline/training_opponent/opponent_controller
 	var/datum/weakref/admin_ref
 	var/timer_id
 	var/alt_goal = ALT_PLAYER_GOAL_KILL
 	/// Set once prepare_environment() has loaded whatever this arena needs.
 	var/environment_ready = FALSE
-	/// Use the low-level spatial controller and its training update loop.
-	var/use_low_level_policy = FALSE
 
 /datum/alt_player_arena/New(turf/new_center, episodes = 1, client/admin = null)
 	. = ..()
@@ -119,9 +109,6 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 	if(active)
 		failure_reason = "The arena is already running."
 		return FALSE
-	if(length(GLOB.alt_player_events))
-		failure_reason = "An alt-player event is already running."
-		return FALSE
 	if(!prepare_environment())
 		return FALSE
 	environment_ready = TRUE
@@ -134,7 +121,7 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 		cleanup_environment()
 		return FALSE
 	timer_id = addtimer(CALLBACK(src, TYPE_PROC_REF(/datum/alt_player_arena, check_episode)), 1 SECONDS, TIMER_LOOP | TIMER_STOPPABLE)
-	notify_admin("The alt-player AI arena started for [episodes_total] episode(s).")
+	notify_admin("The alt-player training arena started for [episodes_total] episode(s).")
 	log_game("ALT PLAYER ARENA: started [episodes_total] real-duel episode(s) at [AREACOORD(center)].")
 	return TRUE
 
@@ -160,7 +147,6 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 	current_event.requires_client = FALSE
 	current_event.training_mode = TRUE
 	current_event.defeat_on_incapacitation = TRUE
-	current_event.low_level_policy = use_low_level_policy
 	current_event.duration = episode_duration
 	current_event.spawn_turf_override = alt_turf
 	if(!current_event.start())
@@ -171,19 +157,6 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 	// The copy was made from an unmarked original. Once the copy exists, the
 	// synthetic original and its gear must not be picked up by an autosave.
 	flag_for_save_exclusion(current_owner)
-
-	var/mob/living/carbon/human/alt = current_event.alt
-	opponent_controller = new /datum/ai_controller/monkey/offline/training_opponent(current_owner)
-	opponent_controller.force_processing = TRUE
-	opponent_controller.set_blackboard_key(BB_MONKEY_AGGRESSIVE, TRUE)
-	var/list/enemies = opponent_controller.blackboard[BB_MONKEY_ENEMIES]
-	if(!islist(enemies))
-		enemies = list()
-		opponent_controller.set_blackboard_key(BB_MONKEY_ENEMIES, enemies)
-	enemies[alt] = 999
-	opponent_controller.set_blackboard_key(BB_MONKEY_CURRENT_ATTACK_TARGET, alt)
-	opponent_controller.set_blackboard_key(BB_MONKEY_RECRUIT_COOLDOWN, world.time + 1 HOURS)
-	opponent_controller.reset_ai_status()
 	return TRUE
 
 /datum/alt_player_arena/proc/check_episode()
@@ -238,7 +211,6 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 		if(!QDELETED(current_event))
 			qdel(current_event)
 		current_event = null
-	opponent_controller = null
 	if(!QDELETED(current_owner))
 		qdel(current_owner)
 	current_owner = null
@@ -293,12 +265,15 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 	..(null, episodes, admin)
 
 /datum/alt_player_arena/deathmatch/prepare_environment()
-	var/list/map_choices = use_low_level_policy ? GLOB.alt_player_training_maps : GLOB.alt_player_deathmatch_maps
-	var/map_type = map_type_override || pick(map_choices)
+	var/map_type = map_type_override || pick(GLOB.alt_player_training_maps)
 	loaded_map = new map_type
 	var/previous_air_can_fire = SSair.can_fire
 	SSair.can_fire = FALSE
 	location = loaded_map.lazy_load()
+	if(islist(location?.reserved_turfs))
+		for(var/turf/tile as anything in location.reserved_turfs)
+			if(istype(tile, /turf/open))
+				SSair.remove_from_active(tile)
 	SSair.can_fire = previous_air_can_fire
 	if(!location)
 		failure_reason = "Could not reserve space for arena map [loaded_map.name]."
@@ -376,6 +351,12 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 		var/list/old_turfs = islist(old_location.reserved_turfs) ? old_location.reserved_turfs.Copy() : list()
 		var/previous_air_can_fire = SSair.can_fire
 		SSair.can_fire = FALSE
+		for(var/turf/tile as anything in old_turfs)
+			if(QDELETED(tile))
+				continue
+			tile.blocks_air = TRUE
+			if(istype(tile, /turf/open))
+				SSair.remove_from_active(tile)
 		old_location.Release()
 		if(loaded_map)
 			loaded_map.reservations -= old_location
@@ -384,6 +365,8 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 		for(var/turf/tile as anything in old_turfs)
 			if(!QDELETED(tile))
 				tile.empty()
+				if(istype(tile, /turf/open))
+					SSair.remove_from_active(tile)
 		SSair.can_fire = previous_air_can_fire
 	if(loaded_map)
 		loaded_map.template_in_use = FALSE
@@ -392,57 +375,4 @@ GLOBAL_LIST_INIT(alt_player_training_maps, list(
 	loadouts.Cut()
 	environment_ready = FALSE
 
-ADMIN_VERB(alt_player_map_arena, R_ADMIN, "Alt-Player AI Arena", "Load a real deathmatch arena map and run AI-vs-AI duels there.", ADMIN_CATEGORY_EVENTS)
-	if(length(GLOB.alt_player_arenas))
-		to_chat(user, span_warning("An alt-player arena is already running."))
-		return
-	var/count = input(user, "How many episodes? (1-20)", "Alt-Player AI Arena", 1) as num|null
-	if(isnull(count))
-		return
-	count = clamp(round(count), 1, 20)
-	var/datum/alt_player_arena/deathmatch/arena = new(count, user)
-	if(!arena.start())
-		to_chat(user, span_warning(arena.failure_reason || "Could not start the arena."))
-		qdel(arena)
-		return
-	to_chat(user, span_notice("Loaded [arena.loaded_map ? arena.loaded_map.name : "an arena"] and started [count] episode(s). Use 'Jump to Alt-Player Arena' to watch."))
-	BLACKBOX_LOG_ADMIN_VERB("Alt-Player AI Arena")
 
-ADMIN_VERB(alt_player_arena_jump, R_ADMIN, "Jump to Alt-Player Arena", "Move your mob to the active alt-player arena.", ADMIN_CATEGORY_EVENTS)
-	if(!length(GLOB.alt_player_arenas))
-		to_chat(user, span_warning("No alt-player arena is running."))
-		return
-	var/datum/alt_player_arena/arena = GLOB.alt_player_arenas[1]
-	if(QDELETED(arena.center))
-		to_chat(user, span_warning("The arena has no valid location."))
-		return
-	user.mob.forceMove(arena.center)
-	to_chat(user, span_notice("You move to the arena."))
-	BLACKBOX_LOG_ADMIN_VERB("Jump to Alt-Player Arena")
-
-ADMIN_VERB(alt_player_training_arena, R_ADMIN, "Alt-Player Training Arena", "Run real arena episodes and train the spatial policy in-game.", ADMIN_CATEGORY_EVENTS)
-	if(length(GLOB.alt_player_arenas))
-		to_chat(user, span_warning("An alt-player arena is already running."))
-		return
-	var/count = input(user, "How many training episodes? (1-100)", "Alt-Player Training Arena", 20) as num|null
-	if(isnull(count))
-		return
-	count = clamp(round(count), 1, 100)
-	var/datum/alt_player_arena/deathmatch/arena = new(count, user)
-	arena.use_low_level_policy = TRUE
-	arena.episode_duration = 30 SECONDS
-	if(!arena.start())
-		to_chat(user, span_warning(arena.failure_reason || "Could not start the training arena."))
-		qdel(arena)
-		return
-	to_chat(user, span_notice("Loaded [arena.loaded_map ? arena.loaded_map.name : "an arena"] — [count] training episode(s) with the spatial policy. Weights are updated after every episode."))
-	BLACKBOX_LOG_ADMIN_VERB("Alt-Player Training Arena")
-
-ADMIN_VERB(stop_alt_player_ai_arena, R_ADMIN, "Stop Alt-Player AI Arena", "Stop any running alt-player AI arena.", ADMIN_CATEGORY_EVENTS)
-	if(!length(GLOB.alt_player_arenas))
-		to_chat(user, span_warning("No alt-player arena is running."))
-		return
-	for(var/datum/alt_player_arena/arena as anything in GLOB.alt_player_arenas.Copy())
-		arena.abort()
-	to_chat(user, span_notice("The alt-player arena was stopped."))
-	BLACKBOX_LOG_ADMIN_VERB("Stop Alt-Player AI Arena")

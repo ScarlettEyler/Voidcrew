@@ -25,7 +25,9 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 	/// The duplicate's mind; kept only so it can be removed with the copy.
 	var/datum/mind/alt_mind
 	/// The duplicate's controller.
-	var/datum/ai_controller/monkey/offline/alt_player/controller
+	var/datum/ai_controller/alt_player_spatial/controller
+	/// The synthetic original's controller during training self-play.
+	var/datum/ai_controller/alt_player_spatial/owner_controller
 	/// Every atom created as part of the copy, including nested items, organs and the mob.
 	var/list/event_atoms = list()
 	/// What the duplicate is trying to do. The owner's goal is the inverse.
@@ -34,8 +36,6 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 	var/requires_client = TRUE
 	/// Training events suppress player notifications and per-episode game logs.
 	var/training_mode = FALSE
-	/// Use the spatial low-level controller and its in-game training loop.
-	var/low_level_policy = FALSE
 	/// Maximum episode length.
 	var/duration = ALT_PLAYER_DUEL_MINUTES MINUTES
 	/// "owner", "alt", "draw", "cancelled", or null while running.
@@ -70,9 +70,11 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 	if(finished)
 		failure_reason = "The event has already ended."
 		return FALSE
-	if(length(GLOB.alt_player_events))
-		failure_reason = "An alt-player event is already running."
-		return FALSE
+	if(!training_mode)
+		for(var/datum/alt_player_event/running as anything in GLOB.alt_player_events)
+			if(!running.training_mode)
+				failure_reason = "An alt-player event is already running."
+				return FALSE
 	if(QDELETED(owner))
 		failure_reason = "The target no longer exists."
 		return FALSE
@@ -82,9 +84,12 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 	if(owner.stat == DEAD)
 		failure_reason = "The target is dead."
 		return FALSE
+	if(istype(owner, /mob/living/carbon/human/npc))
+		failure_reason = "The target must be a player-controlled character, not an NPC."
+		return FALSE
 	var/turf/spawn_turf = find_spawn_turf()
 	if(!spawn_turf)
-		failure_reason = "No free floor turf was found near the target."
+		failure_reason = "No visible, breathable floor turf was found near the target."
 		return FALSE
 	alt = new /mob/living/carbon/human(spawn_turf)
 	if(QDELETED(alt))
@@ -99,14 +104,19 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 		cleanup_alt()
 		return FALSE
 	mark_hologram(alt)
-	var/controller_type = low_level_policy ? /datum/ai_controller/monkey/offline/alt_player/training : /datum/ai_controller/monkey/offline/alt_player
-	controller = new controller_type(alt)
-	if(training_mode && !low_level_policy)
-		controller.force_processing = TRUE
-		controller.reset_ai_status()
-	controller.set_alt_target(owner, alt_goal)
-	if(low_level_policy)
-		controller.begin_training()
+	controller = new /datum/ai_controller/alt_player_spatial(alt)
+	controller.training_enabled = training_mode
+	controller.greedy = !training_mode
+	controller.set_alt_target(owner, alt_goal, "alt")
+	if(training_mode)
+		owner_controller = new /datum/ai_controller/alt_player_spatial(owner)
+		owner_controller.training_enabled = TRUE
+		owner_controller.greedy = FALSE
+		var/owner_role = alt_goal == ALT_PLAYER_GOAL_KILL ? ALT_PLAYER_GOAL_SURVIVE : ALT_PLAYER_GOAL_KILL
+		owner_controller.set_alt_target(alt, owner_role, "owner")
+	controller.begin_control()
+	if(owner_controller)
+		owner_controller.begin_control()
 	end_time = world.time + duration
 	GLOB.alt_player_events += src
 	timer_id = addtimer(CALLBACK(src, TYPE_PROC_REF(/datum/alt_player_event, check_status)), 1 SECONDS, TIMER_LOOP | TIMER_STOPPABLE)
@@ -158,7 +168,7 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 		if(isatom(thing))
 			mark_hologram(thing)
 
-/// Finds an open floor near the owner, preferring the same area.
+/// Finds a visible, breathable floor near the owner in the same area.
 /datum/alt_player_event/proc/find_spawn_turf()
 	if(spawn_turf_override && !QDELETED(spawn_turf_override))
 		return spawn_turf_override
@@ -166,8 +176,10 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 	if(!center)
 		return null
 	var/area/owner_area = get_area(center)
+	if(!owner_area || istype(owner_area, /area/space))
+		return null
+	var/list/visible = list()
 	var/list/same_area = list()
-	var/list/any_area = list()
 	for(var/turf/tile as anything in range(7, center))
 		if(tile.z != center.z || !istype(tile, /turf/open/floor))
 			continue
@@ -175,13 +187,18 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 			continue
 		if(get_dist(center, tile) < 2)
 			continue
-		any_area += tile
-		if(get_area(tile) == owner_area)
-			same_area += tile
+		if(get_area(tile) != owner_area)
+			continue
+		var/datum/gas_mixture/air = tile.return_air()
+		if(isnull(air) || air.total_moles() <= 0)
+			continue
+		same_area += tile
+		if(can_see(owner, tile, 7))
+			visible += tile
+	if(length(visible))
+		return pick(visible)
 	if(length(same_area))
 		return pick(same_area)
-	if(length(any_area))
-		return pick(any_area)
 	return null
 
 /datum/alt_player_event/proc/check_status()
@@ -229,6 +246,8 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 		to_chat(owner, span_big(message))
 	if(controller && !QDELETED(controller))
 		controller.on_alt_player_event_finished(outcome)
+	if(owner_controller && !QDELETED(owner_controller))
+		owner_controller.on_alt_player_event_finished(outcome)
 	cleanup_alt()
 	if(!training_mode)
 		log_game("ALT PLAYER: [QDELETED(owner) ? "deleted owner" : key_name(owner)] event finished: [message].")
@@ -236,7 +255,13 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 
 /datum/alt_player_event/proc/cleanup_alt()
 	if(controller)
+		if(!QDELETED(controller))
+			qdel(controller)
 		controller = null
+	if(owner_controller)
+		if(!QDELETED(owner_controller))
+			qdel(owner_controller)
+		owner_controller = null
 	if(QDELETED(alt))
 		alt = null
 	else
@@ -280,18 +305,6 @@ GLOBAL_LIST_EMPTY(alt_player_events)
 	owner = null
 	return ..()
 
-ADMIN_VERB(start_alt_player_duel, R_ADMIN, "Alt-Player Duel", "Spawn a holographic duplicate event for a player.", ADMIN_CATEGORY_EVENTS, mob/living/carbon/human/target in GLOB.player_list)
-	if(length(GLOB.alt_player_events))
-		to_chat(user, span_warning("An alt-player event is already running."))
-		return
-	var/datum/alt_player_event/event = new(target)
-	if(!event.start())
-		to_chat(user, span_warning(event.failure_reason || "Could not start the alt-player event."))
-		qdel(event)
-		return
-	to_chat(user, span_notice("Alt-player event started for [target]."))
-	BLACKBOX_LOG_ADMIN_VERB("Alt-Player Duel")
-
 /datum/round_event_control/alt_player_duel
 	name = "Alt-Player Duel"
 	typepath = /datum/round_event/alt_player_duel
@@ -303,8 +316,9 @@ ADMIN_VERB(start_alt_player_duel, R_ADMIN, "Alt-Player Duel", "Spawn a holograph
 	description = "One crewmember's holographic duplicate wakes up, with a mirrored objective."
 
 /datum/round_event_control/alt_player_duel/can_spawn_event(players_amt, allow_magic = FALSE)
-	if(length(GLOB.alt_player_events))
-		return FALSE
+	for(var/datum/alt_player_event/running as anything in GLOB.alt_player_events)
+		if(!running.training_mode)
+			return FALSE
 	return ..()
 
 /datum/round_event/alt_player_duel

@@ -21,6 +21,11 @@
 /datum/config_entry/flag/free_ships
 	default = FALSE
 
+/// Maximum number of alt-player training arenas that may run at once.
+/datum/config_entry/number/alt_player_arena_max
+	default = 16
+	min_val = 1
+
 /// Discord invite the lobby terminal's DISCORD key opens. Empty hides the key.
 /datum/config_entry/string/discordurl
 	default = "https://discord.gg/eWP9gwT3NQ"

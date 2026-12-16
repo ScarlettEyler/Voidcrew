@@ -1,11 +1,9 @@
 /**
- * Spatial policy for the real-BYOND training arena.
+ * Spatial policy for the alt-player training and live duels.
  *
- * Unlike the small 4-feature/2-action policy used by the real event, this
- * network sees a local walkability grid plus combat/equipment features and
- * chooses actual movement steps, attack and wait. Its hidden layers are the
- * fixed features learned/prepared offline; the real-BYOND training loop updates
- * the output layer from live arena episodes (REINFORCE).
+ * Two independent role models are kept: "kill" and "survive". An arena episode
+ * assigns opposite roles to the two combatants, so one episode trains both
+ * models. The live event uses the same models for its hologram.
  *
  * Observation layout (36 values):
  *   1 self health fraction
@@ -28,6 +26,8 @@
 #define ALT_PLAYER_SPATIAL_OUTPUT_SIZE 10
 #define ALT_PLAYER_SPATIAL_POLICY_PATH "voidcrew/modules/alt_player/training_policy.json"
 #define ALT_PLAYER_EULER 2.718281828459045
+#define ALT_PLAYER_SPATIAL_HIDDEN_ONE 32
+#define ALT_PLAYER_SPATIAL_HIDDEN_TWO 32
 
 GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, new)
 
@@ -35,25 +35,99 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 	var/loaded = FALSE
 	var/input_size = ALT_PLAYER_SPATIAL_INPUT_SIZE
 	var/output_size = ALT_PLAYER_SPATIAL_OUTPUT_SIZE
-	var/list/layers = list()
+	/// role ("kill" / "survive") -> list("layers" = list, "episodes" = number)
+	var/list/models = list()
 	var/training_episodes = 0
 	var/save_enabled = TRUE
+
+/datum/alt_player_spatial_policy/proc/role_name(role)
+	return role == ALT_PLAYER_GOAL_SURVIVE ? ALT_PLAYER_GOAL_SURVIVE : ALT_PLAYER_GOAL_KILL
 
 /datum/alt_player_spatial_policy/proc/load_policy()
 	if(loaded)
 		return
 	loaded = TRUE
-	if(!fexists(ALT_PLAYER_SPATIAL_POLICY_PATH))
-		return
-	var/list/data = json_decode(file2text(ALT_PLAYER_SPATIAL_POLICY_PATH))
-	if(!islist(data) || !islist(data["layers"]))
-		return
-	input_size = text2num("[data["input_size"]]") || ALT_PLAYER_SPATIAL_INPUT_SIZE
-	output_size = text2num("[data["output_size"]]") || ALT_PLAYER_SPATIAL_OUTPUT_SIZE
-	layers = data["layers"]
+	var/list/data = null
+	if(fexists(ALT_PLAYER_SPATIAL_POLICY_PATH))
+		data = json_decode(file2text(ALT_PLAYER_SPATIAL_POLICY_PATH))
+	if(islist(data))
+		input_size = text2num("[data["input_size"]]") || ALT_PLAYER_SPATIAL_INPUT_SIZE
+		output_size = text2num("[data["output_size"]]") || ALT_PLAYER_SPATIAL_OUTPUT_SIZE
+		var/list/loaded_models = data["models"]
+		if(islist(loaded_models))
+			for(var/role in list(ALT_PLAYER_GOAL_KILL, ALT_PLAYER_GOAL_SURVIVE))
+				var/list/model = loaded_models[role]
+				if(!islist(model) || !islist(model["layers"]))
+					continue
+				models[role] = list(
+					"layers" = model["layers"],
+					"episodes" = text2num("[model["episodes"]]") || 0,
+				)
+		else if(islist(data["layers"]))
+			// Older single-network files: give each role its own copy.
+			var/old_episodes = 0
+			var/list/training = data["training"]
+			if(islist(training))
+				old_episodes = text2num("[training["episodes"]]") || 0
+			models[ALT_PLAYER_GOAL_KILL] = list(
+				"layers" = json_decode(json_encode(data["layers"])),
+				"episodes" = old_episodes,
+			)
+			models[ALT_PLAYER_GOAL_SURVIVE] = list(
+				"layers" = json_decode(json_encode(data["layers"])),
+				"episodes" = 0,
+			)
+		if(islist(data["training"]))
+			training_episodes = text2num("[data["training"]["episodes"]]") || 0
+	for(var/role in list(ALT_PLAYER_GOAL_KILL, ALT_PLAYER_GOAL_SURVIVE))
+		var/list/model = models[role]
+		if(islist(model) && islist(model["layers"]) && length(model["layers"]))
+			continue
+		models[role] = new_random_model()
+
+/datum/alt_player_spatial_policy/proc/new_random_model()
+	var/list/layers = list(
+		random_layer(input_size, ALT_PLAYER_SPATIAL_HIDDEN_ONE, 0.35),
+		random_layer(ALT_PLAYER_SPATIAL_HIDDEN_ONE, ALT_PLAYER_SPATIAL_HIDDEN_TWO, 0.35),
+		random_layer(ALT_PLAYER_SPATIAL_HIDDEN_TWO, output_size, 0.05),
+	)
+	return list("layers" = layers, "episodes" = 0)
+
+/datum/alt_player_spatial_policy/proc/random_layer(fan_in, fan_out, scale)
+	var/list/weights = list()
+	for(var/row_index in 1 to fan_out)
+		var/list/row = list()
+		for(var/column in 1 to fan_in)
+			row += (rand(-1000, 1000) / 1000) * scale
+		weights += list(row)
+	var/list/bias = list()
+	for(var/index in 1 to fan_out)
+		bias += 0
+	return list("weights" = weights, "bias" = bias)
+
+/datum/alt_player_spatial_policy/proc/get_model(role)
+	load_policy()
+	role = role_name(role)
+	var/list/model = models[role]
+	if(!islist(model) || !islist(model["layers"]) || !length(model["layers"]))
+		model = new_random_model()
+		models[role] = model
+	return model
+
+/datum/alt_player_spatial_policy/proc/get_layers(role)
+	var/list/model = get_model(role)
+	return model["layers"]
+
+/datum/alt_player_spatial_policy/proc/reset_models()
+	load_policy()
+	for(var/role in list(ALT_PLAYER_GOAL_KILL, ALT_PLAYER_GOAL_SURVIVE))
+		models[role] = new_random_model()
+	training_episodes = 0
+	save_policy()
 
 /// Returns [logits, penultimate_hidden_activation].
-/datum/alt_player_spatial_policy/proc/forward_with_hidden(list/input)
+/datum/alt_player_spatial_policy/proc/forward_with_hidden(role, list/input)
+	var/list/layers = get_layers(role)
 	if(!length(layers))
 		return null
 	var/list/current = input
@@ -98,11 +172,11 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 
 /// Samples an action (1..output_size) for exploration, or uses the fallback if
 /// no model is loaded yet.
-/datum/alt_player_spatial_policy/proc/sample_action(list/input)
+/datum/alt_player_spatial_policy/proc/sample_action(role, list/input)
 	load_policy()
-	if(!length(layers) || !islist(input) || length(input) != input_size)
+	if(!islist(input) || length(input) != input_size)
 		return fallback_action(input)
-	var/list/result = forward_with_hidden(input)
+	var/list/result = forward_with_hidden(role, input)
 	if(!islist(result) || !islist(result[1]))
 		return fallback_action(input)
 	var/list/probabilities = softmax(result[1])
@@ -117,11 +191,11 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 	return length(probabilities)
 
 /// Direct greedy inference for observation/debug/playback.
-/datum/alt_player_spatial_policy/proc/choose_greedy_action(list/input)
+/datum/alt_player_spatial_policy/proc/choose_greedy_action(role, list/input)
 	load_policy()
-	if(!length(layers) || !islist(input) || length(input) != input_size)
+	if(!islist(input) || length(input) != input_size)
 		return fallback_action(input)
-	var/list/result = forward_with_hidden(input)
+	var/list/result = forward_with_hidden(role, input)
 	if(!islist(result) || !islist(result[1]))
 		return fallback_action(input)
 	var/list/logits = result[1]
@@ -132,17 +206,20 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 	return best
 
 /**
- * REINFORCE update of the output layer from one real episode.
+ * REINFORCE update of one role's output layer from one real episode.
  * history entries are [observation, action]; returns are per-decision returns.
  */
-/datum/alt_player_spatial_policy/proc/update_from_episode(list/history, list/returns, learning_rate = 0.003)
+/datum/alt_player_spatial_policy/proc/update_from_episode(role, list/history, list/returns, learning_rate = 0.003)
+	role = role_name(role)
+	var/list/model = get_model(role)
+	var/list/layers = model["layers"]
 	if(!length(layers) || !length(history) || length(history) != length(returns))
-		return
+		return FALSE
 	var/list/last_layer = layers[length(layers)]
 	var/list/weights = last_layer["weights"]
 	var/list/bias = last_layer["bias"]
 	if(!islist(weights) || !islist(bias))
-		return
+		return FALSE
 	var/steps_used = 0
 	for(var/step_index in 1 to length(history))
 		var/list/step_history = history[step_index]
@@ -154,7 +231,7 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 		if(!islist(observation) || !isnum(action) || !isnum(return_value))
 			continue
 		action = clamp(round(action), 1, output_size)
-		var/list/result = forward_with_hidden(observation)
+		var/list/result = forward_with_hidden(role, observation)
 		if(!islist(result) || !islist(result[1]) || !islist(result[2]))
 			continue
 		var/list/probabilities = softmax(result[1])
@@ -171,18 +248,28 @@ GLOBAL_DATUM_INIT(alt_player_spatial_policy, /datum/alt_player_spatial_policy, n
 				row[hidden_index] += learning_rate * gradient * hidden[hidden_index]
 			bias[output_index] += learning_rate * gradient
 		steps_used += 1
-	training_episodes += 1
-	if(steps_used)
-		save_policy()
+	if(!steps_used)
+		return FALSE
+	model["episodes"] = (text2num("[model["episodes"]]") || 0) + 1
+	training_episodes++
+	save_policy()
+	return TRUE
 
 /datum/alt_player_spatial_policy/proc/save_policy()
 	if(!save_enabled)
 		return
+	var/list/saved_models = list()
+	for(var/role in list(ALT_PLAYER_GOAL_KILL, ALT_PLAYER_GOAL_SURVIVE))
+		var/list/model = get_model(role)
+		saved_models[role] = list(
+			"layers" = model["layers"],
+			"episodes" = text2num("[model["episodes"]]") || 0,
+		)
 	var/list/payload = list(
-		"version" = 1,
+		"version" = 2,
 		"input_size" = input_size,
 		"output_size" = output_size,
-		"layers" = layers,
+		"models" = saved_models,
 		"training" = list("episodes" = training_episodes),
 	)
 	var/encoded = json_encode(payload)

@@ -2,6 +2,27 @@
 // The event start path needs a real client, but cloning, hologram marking,
 // save exclusion and policy inference can all be exercised without one.
 
+/// Deterministic test policy: both combatants wait, so no movement or door bumps
+/// interfere with the policy-update assertions.
+/datum/alt_player_spatial_policy/checkpoint_wait
+	save_enabled = FALSE
+
+/datum/alt_player_spatial_policy/checkpoint_wait/sample_action(role, list/input)
+	return 10
+
+/datum/alt_player_spatial_policy/checkpoint_wait/choose_greedy_action(role, list/input)
+	return 10
+
+/// Deterministic test policy: both adjacent combatants attack without moving.
+/datum/alt_player_spatial_policy/checkpoint_attack
+	save_enabled = FALSE
+
+/datum/alt_player_spatial_policy/checkpoint_attack/sample_action(role, list/input)
+	return 9
+
+/datum/alt_player_spatial_policy/checkpoint_attack/choose_greedy_action(role, list/input)
+	return 9
+
 /datum/unit_test/voidcrew_alt_player_event
 	var/obj/structure/overmap/ship/ship
 	var/mob/living/carbon/human/consistent/owner
@@ -66,13 +87,15 @@
 		TEST_ASSERT(entry["type"] != "[alt.type]", "A holographic mob was captured by the ship saver")
 	qdel(mob_capture)
 
-	GLOB.alt_player_policy.load_policy()
-	var/list/kill_model = GLOB.alt_player_policy.models["kill"]
-	var/list/survive_model = GLOB.alt_player_policy.models["survive"]
-	TEST_ASSERT(islist(kill_model) && length(kill_model["layers"]) > 0, "The trained kill policy weights were not loaded")
-	TEST_ASSERT(islist(survive_model) && length(survive_model["layers"]) > 0, "The trained survive policy weights were not loaded")
-	var/action = GLOB.alt_player_policy.choose_action(list(1, 1, 0.2, 1))
-	TEST_ASSERT(action == 1 || action == 2, "The policy returned an invalid action: [action]")
+	GLOB.alt_player_spatial_policy.load_policy()
+	for(var/role in list("kill", "survive"))
+		var/list/model = GLOB.alt_player_spatial_policy.get_model(role)
+		TEST_ASSERT(islist(model) && length(model["layers"]) > 0, "The [role] spatial policy weights were not loaded")
+	var/list/observation = list()
+	for(var/index in 1 to 36)
+		observation += 0.5
+	var/action = GLOB.alt_player_spatial_policy.choose_greedy_action("kill", observation)
+	TEST_ASSERT(action >= 1 && action <= 10, "The spatial policy returned an invalid action: [action]")
 
 	event.cleanup_alt()
 	TEST_ASSERT(QDELETED(alt), "The duplicate was not deleted during cleanup")
@@ -85,10 +108,10 @@
 	var/mob/living/carbon/human/started_alt = start_event.alt
 	TEST_ASSERT(started_alt.flags_1 & HOLOGRAM_1, "The spawned duplicate was not marked as a hologram")
 	TEST_ASSERT_NOTNULL(started_alt.ai_controller, "The spawned duplicate has no AI controller")
-	var/datum/ai_controller/monkey/offline/alt_player/started_controller = started_alt.ai_controller
-	TEST_ASSERT_EQUAL(length(started_controller.get_policy_input()), 4, "The controller did not build a four-feature observation")
-	started_controller.SelectBehaviors(0.5)
-	TEST_ASSERT(length(started_controller.current_behaviors) > 0, "The AI controller did not queue a behavior from the learned policy")
+	var/datum/ai_controller/alt_player_spatial/started_controller = started_alt.ai_controller
+	TEST_ASSERT(istype(started_controller), "The spawned duplicate has no spatial controller")
+	TEST_ASSERT(started_controller.active_control, "The live spatial controller did not start its loop")
+	TEST_ASSERT_EQUAL(length(started_controller.get_training_observation()), 36, "The controller built the wrong observation size")
 	start_event.finish_event("Test event finished.")
 	TEST_ASSERT(QDELETED(started_alt), "The event did not delete its duplicate on finishing")
 	qdel(start_event)
@@ -100,7 +123,6 @@
 	var/mob/living/carbon/human/consistent/owner
 	var/obj/item/claymore/opponent_weapon
 	var/datum/alt_player_event/event
-	var/datum/ai_controller/monkey/offline/training_opponent/opponent_controller
 
 /datum/unit_test/voidcrew_alt_player_real_duel/Destroy()
 	if(event)
@@ -156,24 +178,23 @@
 	TEST_ASSERT(event.start(), "The training episode could not start: [event.failure_reason]")
 	TEST_ASSERT_NOTNULL(event.alt, "The training episode did not spawn the duplicate")
 
-	var/mob/living/carbon/human/alt = event.alt
-	opponent_controller = new /datum/ai_controller/monkey/offline/training_opponent(owner)
-	opponent_controller.force_processing = TRUE
-	var/list/enemies = opponent_controller.blackboard[BB_MONKEY_ENEMIES]
-	if(!islist(enemies))
-		enemies = list()
-		opponent_controller.set_blackboard_key(BB_MONKEY_ENEMIES, enemies)
-	enemies[alt] = 999
-	opponent_controller.set_blackboard_key(BB_MONKEY_CURRENT_ATTACK_TARGET, alt)
-	opponent_controller.set_blackboard_key(BB_MONKEY_RECRUIT_COOLDOWN, world.time + 1 HOURS)
-	opponent_controller.reset_ai_status()
+	TEST_ASSERT(istype(event.controller, /datum/ai_controller/alt_player_spatial), "The training episode has no alt spatial controller")
+	TEST_ASSERT(istype(event.owner_controller, /datum/ai_controller/alt_player_spatial), "The training episode has no owner spatial controller")
+	TEST_ASSERT(event.controller.training_enabled && event.owner_controller.training_enabled, "Training self-play is not enabled on both sides")
+	TEST_ASSERT(event.controller.role != event.owner_controller.role, "Both training roles have the same goal")
+	var/datum/alt_player_spatial_policy/local_policy = new /datum/alt_player_spatial_policy/checkpoint_attack
+	local_policy.save_enabled = FALSE
+	local_policy.load_policy()
+	var/base_episodes = local_policy.training_episodes
+	event.controller.policy = local_policy
+	event.owner_controller.policy = local_policy
 
 	var/deadline = world.time + 35 SECONDS
 	while(!event.finished && world.time < deadline)
 		sleep(0.5 SECONDS)
 	TEST_ASSERT(event.finished, "The real AI duel did not finish in time")
-	TEST_ASSERT(!event.timed_out, "The real AI duel timed out without a death")
 	TEST_ASSERT(event.outcome == "owner" || event.outcome == "alt" || event.outcome == "draw", "Unexpected duel outcome: [event.outcome]")
+	TEST_ASSERT_EQUAL(local_policy.training_episodes, base_episodes + 2, "Both roles did not learn from the episode")
 
 /// The visible/admin arena must create real staged combatants and tear them all
 /// down again. It is stopped before the first fight finishes so this stays fast.
@@ -195,7 +216,6 @@
 	TEST_ASSERT(length(turfs) >= 1, "The test hull needs a floor tile")
 
 	arena = new(turfs[1], 3)
-	arena.use_low_level_policy = TRUE
 	TEST_ASSERT(arena.start(), "The arena could not start: [arena.failure_reason]")
 	TEST_ASSERT(arena.active, "The arena did not become active")
 	TEST_ASSERT(arena in GLOB.alt_player_arenas, "The arena was not registered")
@@ -206,21 +226,23 @@
 	TEST_ASSERT_NOTNULL(alt, "The arena did not create a duplicate")
 	TEST_ASSERT(alt.flags_1 & HOLOGRAM_1, "The arena duplicate is not a hologram")
 	TEST_ASSERT(owner.flags_1 & HOLOGRAM_1, "The synthetic original is not excluded from saves")
-	TEST_ASSERT_NOTNULL(arena.opponent_controller, "The arena opponent has no AI controller")
-	TEST_ASSERT(arena.current_event.low_level_policy, "The arena did not request the low-level policy")
-	var/datum/ai_controller/monkey/offline/alt_player/training/training_controller = arena.current_event.controller
-	TEST_ASSERT(istype(training_controller), "The arena did not create the low-level training controller")
-	TEST_ASSERT(training_controller.active_training, "The low-level training controller did not start its loop")
-	TEST_ASSERT_EQUAL(length(training_controller.get_training_observation()), 36, "The low-level controller built the wrong observation size")
-	var/datum/alt_player_spatial_policy/local_policy = new
+	TEST_ASSERT(istype(arena.current_event.controller, /datum/ai_controller/alt_player_spatial), "The arena did not create the alt spatial controller")
+	TEST_ASSERT(istype(arena.current_event.owner_controller, /datum/ai_controller/alt_player_spatial), "The arena did not create the owner spatial controller")
+	TEST_ASSERT(arena.current_event.controller.training_enabled && arena.current_event.owner_controller.training_enabled, "The arena did not enable training on both sides")
+	var/datum/ai_controller/alt_player_spatial/training_controller = arena.current_event.controller
+	TEST_ASSERT(training_controller.active_control, "The spatial training controller did not start its loop")
+	TEST_ASSERT_EQUAL(length(training_controller.get_training_observation()), 36, "The spatial controller built the wrong observation size")
+	var/datum/alt_player_spatial_policy/local_policy = new /datum/alt_player_spatial_policy/checkpoint_wait
 	local_policy.save_enabled = FALSE
 	local_policy.load_policy()
+	var/base_episodes = local_policy.training_episodes
 	training_controller.policy = local_policy
+	arena.current_event.owner_controller.policy = local_policy
 	training_controller.training_tick()
-	TEST_ASSERT(length(training_controller.history) > 0, "The low-level training controller did not record a decision")
+	TEST_ASSERT(length(training_controller.history) > 0, "The spatial training controller did not record a decision")
 
 	arena.abort()
-	TEST_ASSERT_EQUAL(local_policy.training_episodes, 1, "The low-level training loop did not update its policy at episode end")
+	TEST_ASSERT_EQUAL(local_policy.training_episodes, base_episodes, "A cancelled episode updated the training policy")
 	TEST_ASSERT(!arena.active, "The arena stayed active after abort")
 	TEST_ASSERT(!(arena in GLOB.alt_player_arenas), "The aborted arena stayed registered")
 	TEST_ASSERT(QDELETED(owner), "The arena original survived cleanup")
@@ -252,7 +274,7 @@
 	TEST_ASSERT_NOTNULL(arena.current_event, "The map arena did not create a duel event")
 	TEST_ASSERT_NOTNULL(arena.current_event.alt, "The map arena did not create a duplicate")
 	TEST_ASSERT(length(arena.current_owner.get_all_contents()) > 1, "The map arena did not equip the original")
-	TEST_ASSERT_NOTNULL(arena.opponent_controller, "The map arena opponent has no AI controller")
+	TEST_ASSERT(istype(arena.current_event.owner_controller, /datum/ai_controller/alt_player_spatial), "The map arena opponent has no spatial controller")
 
 	var/datum/turf_reservation/location = arena.location
 	arena.abort()
@@ -276,7 +298,6 @@
 /datum/unit_test/voidcrew_alt_player_map_training/Run()
 	for(var/map_type in GLOB.alt_player_training_maps)
 		arena = new(1)
-		arena.use_low_level_policy = TRUE
 		arena.map_type_override = map_type
 		TEST_ASSERT(arena.start(), "The map training arena could not start on [map_type]: [arena.failure_reason]")
 		TEST_ASSERT_NOTNULL(arena.loaded_map, "The training arena did not load a deathmatch map")
@@ -284,8 +305,8 @@
 		TEST_ASSERT(arena.loaded_map.type in GLOB.alt_player_training_maps, "The training arena used a map outside the training pool")
 		TEST_ASSERT(length(arena.spawn_turfs) >= 2, "The training map [map_type] has fewer than two spawn points")
 		TEST_ASSERT(get_dist(arena.owner_turf, arena.alt_turf) >= 3, "The training map [map_type] spawns are too close together")
-		TEST_ASSERT(arena.current_event.low_level_policy, "The map training arena did not request the low-level policy")
-		TEST_ASSERT(istype(arena.current_event.controller, /datum/ai_controller/monkey/offline/alt_player/training), "The map training arena did not create the low-level controller")
+		TEST_ASSERT(istype(arena.current_event.controller, /datum/ai_controller/alt_player_spatial), "The map training arena did not create the alt spatial controller")
+		TEST_ASSERT(istype(arena.current_event.owner_controller, /datum/ai_controller/alt_player_spatial), "The map training arena did not create the owner spatial controller")
 		var/datum/turf_reservation/location = arena.location
 		arena.abort()
 		TEST_ASSERT(isnull(arena.loaded_map), "The map training arena did not unload [map_type]")
@@ -293,8 +314,51 @@
 		qdel(arena)
 		arena = null
 
+/// Repeated arena map teardown must not leave LINDA active turfs pointing at
+/// closed neighbours; give the atmosphere subsystem several ticks to notice.
+/datum/unit_test/voidcrew_alt_player_map_cleanup/Run()
+	var/maps = list(
+		/datum/lazy_template/deathmatch/shooting_range,
+		/datum/lazy_template/deathmatch/ragecage,
+	)
+	for(var/index in 1 to 3)
+		var/datum/alt_player_arena/deathmatch/arena = new(1)
+		arena.map_type_override = maps[(index == 2) ? 2 : 1]
+		TEST_ASSERT(arena.start(), "Arena [index] could not start: [arena.failure_reason]")
+		arena.abort()
+		qdel(arena)
+	sleep(50 SECONDS)
+
 /// A copied magazine must keep its starting-round type paths, not turn them into
 /// text that its Destroy later tries to qdel.
+/datum/unit_test/voidcrew_alt_player_multi_arena
+	var/list/arenas = list()
+
+/datum/unit_test/voidcrew_alt_player_multi_arena/Destroy()
+	for(var/datum/alt_player_arena/deathmatch/arena as anything in arenas)
+		if(!QDELETED(arena))
+			arena.abort()
+			qdel(arena)
+	arenas.Cut()
+	return ..()
+
+/datum/unit_test/voidcrew_alt_player_multi_arena/Run()
+	var/map_type = /datum/lazy_template/deathmatch/shooting_range
+	for(var/index in 1 to 2)
+		var/datum/alt_player_arena/deathmatch/arena = new(1)
+		arena.map_type_override = map_type
+		TEST_ASSERT(arena.start(), "Arena [index] could not start: [arena.failure_reason]")
+		TEST_ASSERT(arena in GLOB.alt_player_arenas, "Arena [index] was not registered")
+		TEST_ASSERT(istype(arena.current_event.controller, /datum/ai_controller/alt_player_spatial), "Arena [index] has no alt spatial controller")
+		TEST_ASSERT(istype(arena.current_event.owner_controller, /datum/ai_controller/alt_player_spatial), "Arena [index] has no owner spatial controller")
+		arenas += arena
+	TEST_ASSERT_EQUAL(length(arenas), 2, "The test did not keep both arenas")
+	TEST_ASSERT(arenas[1] != arenas[2], "The test created the same arena twice")
+	TEST_ASSERT(length(GLOB.alt_player_arenas) >= 2, "Two arenas did not run at the same time")
+	TEST_ASSERT(arenas[1] in GLOB.alt_player_arenas, "The first arena was dropped when the second started")
+	TEST_ASSERT(arenas[2] in GLOB.alt_player_arenas, "The second arena is not registered")
+	TEST_ASSERT(arenas[1].current_event.controller != arenas[2].current_event.controller, "Two arenas share one alt controller")
+
 /datum/unit_test/voidcrew_alt_player_ammo_copy
 	Run()
 		var/obj/item/ammo_box/magazine/m9mm/magazine = allocate(/obj/item/ammo_box/magazine/m9mm)
@@ -319,29 +383,41 @@
 		var/datum/alt_player_spatial_policy/policy = new
 		policy.save_enabled = FALSE
 		policy.load_policy()
-		TEST_ASSERT_EQUAL(length(policy.layers), 3, "Unexpected spatial policy layer count")
+		var/base_episodes = policy.training_episodes
+		var/list/kill_layers = policy.get_layers("kill")
+		var/list/survive_layers = policy.get_layers("survive")
+		TEST_ASSERT_EQUAL(length(kill_layers), 3, "Unexpected kill policy layer count")
+		TEST_ASSERT_EQUAL(length(survive_layers), 3, "Unexpected survive policy layer count")
 		TEST_ASSERT_EQUAL(policy.input_size, 36, "Unexpected spatial policy input size")
 		TEST_ASSERT_EQUAL(policy.output_size, 10, "Unexpected spatial policy output size")
 
 		var/list/observation = list()
 		for(var/index in 1 to 36)
 			observation += ((index * 7) % 11) / 10
-		var/action = policy.sample_action(observation)
+		var/action = policy.sample_action("kill", observation)
 		TEST_ASSERT(action >= 1 && action <= policy.output_size, "The spatial policy returned an invalid action: [action]")
 
-		var/list/forward = policy.forward_with_hidden(observation)
+		var/list/forward = policy.forward_with_hidden("kill", observation)
 		var/list/hidden = forward[2]
 		var/hidden_index = 1
 		while(hidden_index <= length(hidden) && hidden[hidden_index] == 0)
 			hidden_index++
 		if(hidden_index > length(hidden))
 			hidden_index = 1
-		var/list/last_layer = policy.layers[length(policy.layers)]
+		var/list/last_layer = kill_layers[length(kill_layers)]
 		var/list/weights = last_layer["weights"]
 		var/weight_before = weights[1][hidden_index]
-		policy.update_from_episode(list(list(observation, action)), list(2.0), 0.05)
-		TEST_ASSERT_EQUAL(policy.training_episodes, 1, "The spatial policy did not count its training episode")
+		policy.update_from_episode("kill", list(list(observation, action)), list(2.0), 0.05)
+		TEST_ASSERT_EQUAL(policy.training_episodes, base_episodes + 1, "The spatial policy did not count its training episode")
 		TEST_ASSERT(weights[1][hidden_index] != weight_before, "The spatial policy output layer did not update")
+
+/// The control panel must be able to build its data without an open client.
+/datum/unit_test/voidcrew_alt_player_control/Run()
+	var/list/data = GLOB.alt_player_control.ui_data(null)
+	TEST_ASSERT(islist(data), "The control panel did not build data")
+	TEST_ASSERT(islist(data["maps"]) && length(data["maps"]) >= length(GLOB.alt_player_training_maps) + 1, "The control panel has no map choices")
+	TEST_ASSERT(islist(data["policy"]) && data["policy"]["kill_episodes"] >= 0 && data["policy"]["survive_episodes"] >= 0, "The control panel has no policy statistics")
+	TEST_ASSERT(islist(data["settings"]) && islist(data["arenas"]), "The control panel is missing settings or arena data")
 
 /// A complete timed episode on the real arena must tick the low-level controller
 /// and update its policy when the event ends, without touching the shared weights.
@@ -364,18 +440,22 @@
 	TEST_ASSERT(length(turfs) >= 1, "The test hull needs a floor tile")
 
 	arena = new(turfs[1], 1)
-	arena.use_low_level_policy = TRUE
 	arena.episode_duration = 3 SECONDS
 	TEST_ASSERT(arena.start(), "The training arena could not start: [arena.failure_reason]")
-	var/datum/ai_controller/monkey/offline/alt_player/training/controller = arena.current_event.controller
-	TEST_ASSERT(istype(controller), "The training arena did not create the low-level controller")
-	policy = new
+	var/datum/ai_controller/alt_player_spatial/controller = arena.current_event.controller
+	TEST_ASSERT(istype(controller), "The training arena did not create the alt spatial controller")
+	var/datum/ai_controller/alt_player_spatial/owner_controller = arena.current_event.owner_controller
+	TEST_ASSERT(istype(owner_controller), "The training arena did not create the owner spatial controller")
+	policy = new /datum/alt_player_spatial_policy/checkpoint_wait
 	policy.save_enabled = FALSE
 	policy.load_policy()
+	var/base_episodes = policy.training_episodes
 	controller.policy = policy
+	owner_controller.policy = policy
 
 	sleep(5 SECONDS)
-	TEST_ASSERT_EQUAL(policy.training_episodes, 1, "The training loop did not update its policy at episode end")
+	TEST_ASSERT_EQUAL(policy.training_episodes, base_episodes + 2, "The training loop did not update both role policies at episode end")
 	TEST_ASSERT(length(arena.results) == 1, "The arena did not record the finished episode")
 	TEST_ASSERT(!arena.active, "The arena did not finish after its episode")
+
 

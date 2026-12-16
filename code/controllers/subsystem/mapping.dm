@@ -99,6 +99,11 @@ SUBSYSTEM_DEF(mapping)
 #else
 	current_map = load_map_config(error_if_missing = FALSE)
 #endif
+	// A separate local training server can boot this tiny arena-only world
+	// with `-params "alt-player-training=1"` and a map override if wanted.
+	if(world.params["alt-player-training"])
+		var/training_map = world.params["alt-player-training-map"] || "alt_player_training"
+		current_map = load_map_config(training_map)
 
 // VOIDCREW EDIT START - PR #406: Stop minting unused roundstart space levels and log every z-level mint.
 /datum/controller/subsystem/mapping/Initialize()

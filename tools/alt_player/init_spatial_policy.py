@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Create the initial spatial policy used by the real-BYOND training arena.
+"""Create the initial two-role spatial policy used by the arena and live duel.
 
-The shape must match VOIDCREW/modules/alt_player/alt_player_training_policy.dm:
+The shape must match voidcrew/modules/alt_player/alt_player_training_policy.dm:
     observation = 11 scalar features + 5x5 egocentric walkability grid
     actions     = 8 movement directions, attack, wait
 
-This is intentionally untrained random weights. The in-game REINFORCE loop
-updates the last layer from real arena episodes.
+Two independent role models are initialized: kill and survive. This is
+intentionally untrained random weights. The in-game REINFORCE loop updates each
+role's last layer from real arena episodes.
 """
 from __future__ import annotations
 
@@ -31,34 +32,27 @@ def random_layer(fan_in: int, fan_out: int, scale: float):
     }
 
 
-def main():
-    random.seed(SEED)
+def random_model(seed_offset: int):
+    random.seed(SEED + seed_offset)
     layers = [
         random_layer(INPUT_SIZE, HIDDEN[0], 0.35),
         random_layer(HIDDEN[0], HIDDEN[1], 0.35),
         # Keep the initial action distribution close to uniform.
         random_layer(HIDDEN[1], OUTPUT_SIZE, 0.05),
     ]
+    return {"layers": layers, "episodes": 0}
+
+
+def main():
     payload = {
-        "version": 1,
+        "version": 2,
         "input_size": INPUT_SIZE,
         "output_size": OUTPUT_SIZE,
-        "layers": layers,
-        "training": {
-            "state": "untrained",
-            "features": [
-                "self_hp", "target_hp", "distance_over_8",
-                "target_dx_over_8", "target_dy_over_8", "line_of_sight",
-                "goal_is_kill", "self_has_gun", "self_gun_can_shoot",
-                "target_has_gun", "target_adjacent",
-                "5x5_walkability_grid",
-            ],
-            "actions": [
-                "north", "northeast", "east", "southeast",
-                "south", "southwest", "west", "northwest",
-                "attack", "wait",
-            ],
+        "models": {
+            "kill": random_model(0),
+            "survive": random_model(1),
         },
+        "training": {"episodes": 0},
     }
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")

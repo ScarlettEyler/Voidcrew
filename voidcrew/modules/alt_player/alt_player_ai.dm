@@ -1,10 +1,5 @@
 /// The alt-player's target is fixed for the whole event.
 #define BB_ALT_PLAYER_TARGET "alt_player_target"
-/// The monkey attack behavior clears its own target key when it finishes, so it
-/// must use a separate key from the long-lived target.
-#define BB_ALT_PLAYER_ATTACK_TARGET "alt_player_attack_target"
-#define ALT_PLAYER_ACTION_ATTACK 1
-#define ALT_PLAYER_ACTION_FLEE 2
 #define ALT_PLAYER_TRAINING_STEP 0.4 SECONDS
 
 GLOBAL_LIST_INIT(alt_player_training_directions, list(
@@ -12,126 +7,55 @@ GLOBAL_LIST_INIT(alt_player_training_directions, list(
 ))
 
 /**
- * Monkey controllers that can be driven when no player is on the z level.
- * Normal monkey AI goes idle without nearby clients; offline training duels run
- * without a client and still need planning and movement to happen.
- */
-/datum/ai_controller/monkey/offline
-	idle_behavior = null
-	can_idle = FALSE
-	var/force_processing = FALSE
-
-/datum/ai_controller/monkey/offline/get_expected_ai_status()
-	if(force_processing)
-		if(QDELETED(pawn) || !isliving(pawn))
-			return ..()
-		var/mob/living/living_pawn = pawn
-		if(living_pawn.stat == DEAD || !able_to_run || on_failed_planning_timeout)
-			return AI_STATUS_OFF
-		return AI_STATUS_ON
-	return ..()
-
-/**
- * A humanoid controller for the duplicate. It borrows the monkey controller's
- * possession, movement and monkey_attack_mob behavior, but its planner is the
- * learned policy instead of monkey combat.
- */
-/datum/ai_controller/monkey/offline/alt_player
-	planning_subtrees = list(/datum/ai_planning_subtree/alt_player_policy)
-	var/alt_goal = ALT_PLAYER_GOAL_KILL
-
-/datum/ai_controller/monkey/offline/alt_player/proc/set_alt_target(mob/living/carbon/human/target, goal)
-	alt_goal = goal
-	set_blackboard_key(BB_ALT_PLAYER_TARGET, target)
-	var/list/enemies = blackboard[BB_MONKEY_ENEMIES]
-	if(!islist(enemies))
-		enemies = list()
-		set_blackboard_key(BB_MONKEY_ENEMIES, enemies)
-	enemies[target] = 999
-	set_blackboard_key(BB_MONKEY_AGGRESSIVE, TRUE)
-	set_blackboard_key(BB_TARGET_MINIMUM_STAT, DEAD)
-	set_blackboard_key(BB_MONKEY_GUN_NEURONS_ACTIVATED, TRUE)
-
-/// The four features expected by the policy network.
-/datum/ai_controller/monkey/offline/alt_player/proc/get_policy_input()
-	var/mob/living/carbon/human/self = pawn
-	var/mob/living/carbon/human/target = blackboard[BB_ALT_PLAYER_TARGET]
-	var/self_hp = self?.maxHealth ? clamp(self.health / self.maxHealth, 0, 1) : 0
-	var/target_hp = 0
-	var/distance = 1
-	if(!QDELETED(target))
-		target_hp = target.maxHealth ? clamp(target.health / target.maxHealth, 0, 1) : 0
-		distance = clamp(get_dist(self, target) / 8, 0, 1)
-	return list(self_hp, target_hp, distance, alt_goal == ALT_PLAYER_GOAL_KILL ? 1 : 0)
-
-/datum/ai_controller/monkey/offline/alt_player/proc/choose_policy_action()
-	return GLOB.alt_player_policy.choose_action(get_policy_input())
-
-/// Hooks for the low-level spatial training controller. High-level events do nothing.
-/datum/ai_controller/monkey/offline/alt_player/proc/begin_training()
-	return
-
-/datum/ai_controller/monkey/offline/alt_player/proc/on_alt_player_event_finished(outcome)
-	return
-
-/datum/ai_planning_subtree/alt_player_policy/SelectBehaviors(datum/ai_controller/monkey/offline/alt_player/controller, seconds_per_tick)
-	var/mob/living/target = controller.blackboard[BB_ALT_PLAYER_TARGET]
-	if(QDELETED(target))
-		return
-	controller.set_blackboard_key(BB_ALT_PLAYER_ATTACK_TARGET, target)
-	var/action = controller.choose_policy_action()
-	if(action == ALT_PLAYER_ACTION_FLEE)
-		controller.queue_behavior(/datum/ai_behavior/alt_player_flee)
-		return SUBTREE_RETURN_FINISH_PLANNING
-	controller.queue_behavior(/datum/ai_behavior/monkey_attack_mob, BB_ALT_PLAYER_ATTACK_TARGET)
-	return SUBTREE_RETURN_FINISH_PLANNING
-
-/// Fixed-opponent controller used by training and the visible AI duel arena.
-/datum/ai_controller/monkey/offline/training_opponent
-	planning_subtrees = list(/datum/ai_planning_subtree/monkey_combat)
-
-/// Always moves away when the policy says so, unlike monkey_flee, which only
-/// flees below a hard-coded health threshold.
-/datum/ai_behavior/alt_player_flee/perform(seconds_per_tick, datum/ai_controller/controller)
-	var/mob/living/carbon/human/living_pawn = controller.pawn
-	var/mob/living/target = controller.blackboard[BB_ALT_PLAYER_TARGET]
-	if(QDELETED(target))
-		return AI_BEHAVIOR_SUCCEEDED
-	GLOB.move_manager.move_away(living_pawn, target, max_dist = 8, delay = 5)
-	return AI_BEHAVIOR_DELAY
-
-/**
- * Low-level spatial policy controller for the real-BYOND training loop.
+ * Spatial policy controller for both the live hologram and arena self-play.
+ *
  * It decides every 0.4 s: move one tile in one of eight directions, attack the
- * current target, or wait. Movement is direct - no monkey combat and no A*.
- * After each episode the output layer is updated from the episode's returns.
+ * current target, or wait. Movement is direct - no pathfinding and no doors.
+ * In training mode it records decisions and updates its role's policy model
+ * when the event finishes.
  */
-/datum/ai_controller/monkey/offline/alt_player/training
+/datum/ai_controller/alt_player_spatial
 	planning_subtrees = list()
-	var/active_training = FALSE
+	/// "kill" or "survive": which role model this fighter uses.
+	var/role = ALT_PLAYER_GOAL_KILL
+	/// "alt" or "owner": which side of the event this controller belongs to.
+	var/side = "alt"
+	/// Record a trajectory and update the role model at episode end.
+	var/training_enabled = FALSE
+	/// Use greedy inference instead of sampling (used by live duels).
+	var/greedy = TRUE
+	var/active_control = FALSE
 	var/timer_id
 	var/list/history = list()
-	/// Optional per-controller override for tests or parallel trainers.
+	/// Optional per-controller policy override for tests or parallel trainers.
 	var/datum/alt_player_spatial_policy/policy
 
-/datum/ai_controller/monkey/offline/alt_player/training/proc/get_spatial_policy()
+/datum/ai_controller/alt_player_spatial/Destroy()
+	stop_control()
+	return ..()
+
+/datum/ai_controller/alt_player_spatial/proc/set_alt_target(mob/living/carbon/human/target, new_role, new_side)
+	role = new_role == ALT_PLAYER_GOAL_SURVIVE ? ALT_PLAYER_GOAL_SURVIVE : ALT_PLAYER_GOAL_KILL
+	side = new_side
+	set_blackboard_key(BB_ALT_PLAYER_TARGET, target)
+
+/datum/ai_controller/alt_player_spatial/proc/get_spatial_policy()
 	return policy || GLOB.alt_player_spatial_policy
 
-/datum/ai_controller/monkey/offline/alt_player/training/Destroy()
+/datum/ai_controller/alt_player_spatial/proc/begin_control()
+	if(timer_id || QDELETED(pawn))
+		return
+	active_control = TRUE
+	timer_id = addtimer(CALLBACK(src, PROC_REF(training_tick)), ALT_PLAYER_TRAINING_STEP, TIMER_LOOP | TIMER_STOPPABLE)
+
+/datum/ai_controller/alt_player_spatial/proc/stop_control()
 	if(timer_id)
 		deltimer(timer_id)
 		timer_id = null
-	active_training = FALSE
-	return ..()
+	active_control = FALSE
 
-/datum/ai_controller/monkey/offline/alt_player/training/begin_training()
-	if(timer_id || QDELETED(pawn))
-		return
-	active_training = TRUE
-	timer_id = addtimer(CALLBACK(src, PROC_REF(training_tick)), ALT_PLAYER_TRAINING_STEP, TIMER_LOOP | TIMER_STOPPABLE)
-
-/datum/ai_controller/monkey/offline/alt_player/training/proc/training_tick()
-	if(!active_training || QDELETED(pawn))
+/datum/ai_controller/alt_player_spatial/proc/training_tick()
+	if(!active_control || QDELETED(pawn))
 		return
 	var/mob/living/carbon/human/living_pawn = pawn
 	if(living_pawn.stat > CONSCIOUS)
@@ -139,11 +63,13 @@ GLOBAL_LIST_INIT(alt_player_training_directions, list(
 	var/list/observation = get_training_observation()
 	if(!length(observation))
 		return
-	var/action = get_spatial_policy().sample_action(observation)
-	history += list(list(observation, action))
+	var/datum/alt_player_spatial_policy/spatial = get_spatial_policy()
+	var/action = training_enabled ? spatial.sample_action(role, observation) : spatial.choose_greedy_action(role, observation)
+	if(training_enabled)
+		history += list(list(observation, action))
 	perform_training_action(action)
 
-/datum/ai_controller/monkey/offline/alt_player/training/proc/get_training_observation()
+/datum/ai_controller/alt_player_spatial/proc/get_training_observation()
 	var/list/observation = list()
 	var/mob/living/carbon/human/living_pawn = pawn
 	if(QDELETED(living_pawn))
@@ -181,7 +107,7 @@ GLOBAL_LIST_INIT(alt_player_training_directions, list(
 	observation += dx
 	observation += dy
 	observation += line_of_sight
-	observation += (alt_goal == ALT_PLAYER_GOAL_KILL ? 1 : 0)
+	observation += (role == ALT_PLAYER_GOAL_KILL ? 1 : 0)
 	observation += self_has_gun
 	observation += self_gun_can_shoot
 	observation += target_has_gun
@@ -193,7 +119,7 @@ GLOBAL_LIST_INIT(alt_player_training_directions, list(
 			observation += (tile && !tile.is_blocked_turf(TRUE)) ? 1 : 0
 	return observation
 
-/datum/ai_controller/monkey/offline/alt_player/training/proc/perform_training_action(action)
+/datum/ai_controller/alt_player_spatial/proc/perform_training_action(action)
 	var/mob/living/carbon/human/living_pawn = pawn
 	if(QDELETED(living_pawn) || living_pawn.stat > CONSCIOUS)
 		return
@@ -214,11 +140,13 @@ GLOBAL_LIST_INIT(alt_player_training_directions, list(
 		if(10)
 			return
 
-/datum/ai_controller/monkey/offline/alt_player/training/on_alt_player_event_finished(outcome)
-	if(timer_id)
-		deltimer(timer_id)
-		timer_id = null
-	active_training = FALSE
+/datum/ai_controller/alt_player_spatial/proc/on_alt_player_event_finished(outcome)
+	stop_control()
+	if(!training_enabled || !length(history))
+		return
+	if(outcome == "cancelled" || QDELETED(pawn))
+		history.Cut()
+		return
 	var/step_count = length(history)
 	if(!step_count)
 		return
@@ -233,10 +161,8 @@ GLOBAL_LIST_INIT(alt_player_training_directions, list(
 		var/distance_delta = observation[3] - next_observation[3]
 		rewards += (target_damage * 3 - self_damage * 1.5 + distance_delta * 0.02 - 0.002)
 	var/terminal_reward = 0
-	if(outcome == "alt")
-		terminal_reward = 1
-	else if(outcome == "owner")
-		terminal_reward = -1
+	if(outcome == "owner" || outcome == "alt")
+		terminal_reward = (outcome == side) ? 1 : -1
 	rewards[step_count] += terminal_reward
 	var/list/returns = list()
 	var/running = 0
@@ -245,4 +171,5 @@ GLOBAL_LIST_INIT(alt_player_training_directions, list(
 		running = rewards[return_index] + 0.95 * running
 		returns.Insert(1, running)
 		return_index--
-	get_spatial_policy().update_from_episode(history, returns, 0.005)
+	get_spatial_policy().update_from_episode(role, history, returns, 0.005)
+	history.Cut()

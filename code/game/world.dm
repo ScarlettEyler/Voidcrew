@@ -143,6 +143,9 @@ GLOBAL_VAR(restart_counter)
 	if(NO_INIT_PARAMETER in params)
 		return
 
+	if(world.params["alt-player-training"])
+		Master.sleep_offline_after_initializations = FALSE
+
 	Master.Initialize(10, FALSE, TRUE)
 
 	RunUnattendedFunctions()
