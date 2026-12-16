@@ -209,7 +209,7 @@
 	if(!cell)
 		return
 	cell = null
-	mod.update_charge_alert()
+	mod?.update_charge_alert()
 
 /obj/item/mod/core/standard/Exited(atom/movable/gone, direction)
 	. = ..()

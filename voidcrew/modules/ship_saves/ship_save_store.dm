@@ -36,6 +36,25 @@ GLOBAL_DATUM_INIT(ship_save_store, /datum/ship_save_store, new)
 	qdel(query)
 	return rows
 
+/// Every autosave row in the table: the ckey it is filed under and when it was written.
+/// Used when a crew mate joins under a different key than the one that captured the hull.
+/datum/ship_save_store/proc/read_autosave_rows()
+	var/datum/db_query/query = SSdbcore.NewQuery(
+		"SELECT ckey, saved_at FROM [format_table_name("player_ship_saves")] WHERE slot = :slot ORDER BY saved_at DESC",
+		list("slot" = SHIP_AUTOSAVE_SLOT)
+	)
+	if(!query.Execute())
+		qdel(query)
+		return null
+	var/list/rows = list()
+	while(query.NextRow())
+		rows += list(list(
+			"ckey" = query.item[1],
+			"saved_at" = query.item[2],
+		))
+	qdel(query)
+	return rows
+
 /// One save's map text. Null if the query failed or the row is gone.
 /datum/ship_save_store/proc/read_payload(ckey, slot)
 	var/datum/db_query/query = SSdbcore.NewQuery(

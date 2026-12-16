@@ -124,3 +124,9 @@
 	default = 18
 	integer = TRUE
 	min_val = 0
+/// How often every crewed ship is captured into the hidden autosave slot, in minutes.
+/// Zero disables autosave. See voidcrew/modules/ship_saves/ship_save_autosave.dm.
+/datum/config_entry/number/ship_autosave_minutes
+	default = 5
+	integer = TRUE
+	min_val = 0

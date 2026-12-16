@@ -232,6 +232,14 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		"machine_parts" = snapshot.machine_parts,
 		"research" = snapshot.research,
 		"funds" = snapshot.carried_funds,
+		"container_contents" = snapshot.container_contents,
+		"decals" = snapshot.decals,
+		"players" = snapshot.players,
+		"mobs" = snapshot.mobs,
+		"accounts" = snapshot.accounts,
+		"turf_gas" = snapshot.turf_gas,
+		"gas_atoms" = snapshot.gas_atoms,
+		"gas_networks" = snapshot.gas_networks,
 	))
 
 /**
@@ -265,6 +273,22 @@ GLOBAL_LIST_INIT(ship_save_stocked_fixtures, ship_save_build_stocked_fixtures())
 		snapshot.research = data["research"]
 	if(isnum(data["funds"]) && data["funds"] > 0)
 		snapshot.carried_funds = data["funds"]
+	if(islist(data["container_contents"]))
+		snapshot.container_contents = data["container_contents"]
+	if(islist(data["decals"]))
+		snapshot.decals = data["decals"]
+	if(islist(data["players"]))
+		snapshot.players = data["players"]
+	if(islist(data["mobs"]))
+		snapshot.mobs = data["mobs"]
+	if(islist(data["accounts"]))
+		snapshot.accounts = data["accounts"]
+	if(islist(data["turf_gas"]))
+		snapshot.turf_gas = data["turf_gas"]
+	if(islist(data["gas_atoms"]))
+		snapshot.gas_atoms = data["gas_atoms"]
+	if(islist(data["gas_networks"]))
+		snapshot.gas_networks = data["gas_networks"]
 	for(var/list/room in data["rooms"])
 		var/room_type = text2path(room["type"])
 		if(!ispath(room_type, /area))

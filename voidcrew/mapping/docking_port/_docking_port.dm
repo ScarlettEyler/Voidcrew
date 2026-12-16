@@ -268,6 +268,9 @@ GLOBAL_LIST_EMPTY(ship_site_occupancy)
 
 	///List of spawn points on the ship.
 	var/list/obj/machinery/cryopod/spawn_points = list()
+	/// TRUE while a save's containers will be refilled by the deferred restore timer.
+	/// Autosave launch waits on this so the player does not spawn into a stripped kitchen.
+	var/contents_restore_pending = FALSE
 
 	///The cryo oversight console for this ship (for custom slot swaps)
 	var/obj/machinery/computer/cryopod/cryo_console

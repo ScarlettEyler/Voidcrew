@@ -306,18 +306,27 @@
 		return FALSE
 	if(core)
 		qdel(core)
-	transfer_character()
 
-	SSjob.equip_rank(character, job, character.client)
+	SSjob.equip_rank(character, job, client)
 	job.after_latejoin_spawn(character)
 	if(issilicon(character))
 		job.finish_ship_silicon_spawn(character, joined_ship)
 
 	SSticker.minds += character.mind
-	character.client.init_verbs() // init verbs for the late join
 	var/mob/living/carbon/human/humanc
 	if(ishuman(character))
 		humanc = character //Let's retypecast the var to be human,
+
+	// A player restored from an autosave gets their own body back instead of the fresh one the
+	// normal join made. This has to run before the client is put on the mob: otherwise the
+	// player sees the fresh role character (wrong name, no ID) until this call completes.
+	var/restored_saved_player = FALSE
+	if(humanc && checkpoint_apply_saved_player(humanc, joined_ship, ckey))
+		restored_saved_player = TRUE
+
+	transfer_character()
+	if(character.client)
+		character.client.init_verbs() // init verbs for the late join
 
 	if(humanc) //These procs all expect humans
 		joined_ship.manifest_inject(humanc, job)
@@ -328,8 +337,9 @@
 		if(istype(spawned_headset))
 			spawned_headset.bind_comms_to_ship(joined_ship.shuttle)
 
-		humanc.increment_scar_slot()
-		humanc.load_persistent_scars()
+		if(!restored_saved_player)
+			humanc.increment_scar_slot()
+			humanc.load_persistent_scars()
 
 		if(GLOB.curse_of_madness_triggered)
 			give_madness(humanc, GLOB.curse_of_madness_triggered)
@@ -338,7 +348,7 @@
 	// They have a berth now, so whatever they were waiting on elsewhere lapses
 	clear_crew_applications_for_ckey(character.ckey)
 
-	if((job.job_flags & JOB_ASSIGN_QUIRKS) && humanc && CONFIG_GET(flag/roundstart_traits))
+	if((job.job_flags & JOB_ASSIGN_QUIRKS) && humanc && !restored_saved_player && CONFIG_GET(flag/roundstart_traits))
 		SSquirks.AssignQuirks(humanc, humanc.client)
 
 	log_manifest(character.mind.key, character.mind, character, latejoin = TRUE)
