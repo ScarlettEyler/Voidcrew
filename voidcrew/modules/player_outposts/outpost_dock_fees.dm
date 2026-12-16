@@ -16,8 +16,8 @@
  *
  * Bay eviction lets the outpost's managers order a docked ship out: the fee is refunded when the
  * ship arrived less than 30 minutes ago, and after a warning the ship is undocked. A hull with no
- * crew aboard while its crew is ashore here is moved to a hangar berth instead, because an
- * undocked empty hull goes derelict and the owner could claim it.
+ * crew aboard while its crew is ashore here is moved to a hangar berth instead, so an empty hull
+ * is not left floating unattended.
  *
  * Seams are called from ship_act() and Destroy() (player_outpost.dm) and on_ship_undock_complete()
  * (outpost_services.dm). The helm side is in _helm.dm.
@@ -552,8 +552,7 @@
 /**
  * TRUE when forcing `ship` out would launch a hull nobody is flying while its crew is still alive.
  * Only a connected, living crew member aboard counts as flying it. Crew alive anywhere else (ashore
- * here, off by pad, logged out aboard) count as ashore: an undocked hull with nobody at the helm goes
- * derelict, and the owner could then claim it.
+ * here, off by pad, logged out aboard) count as ashore; an undocked empty hull is left unattended.
  */
 /obj/structure/overmap/dynamic/player_outpost/proc/evicted_crew_ashore(obj/structure/overmap/ship/ship)
 	var/list/hull_areas = ship.shuttle?.shuttle_areas

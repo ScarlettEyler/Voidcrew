@@ -43,13 +43,14 @@
 	/// Cleared by claim_abandoned_ship().
 	var/abandoned_at = 0
 	/// world.time SSovermap's sweep first found no living, connected player aboard;
-	/// 0 while anyone is. At SHIP_CREWLESS_ABANDON_TIME the hull is abandoned - this
-	/// is the trigger crew death alone never provided (log off, cryo, walk away).
+	/// 0 while anyone is. Used for unclaimed NPC hulls and already-abandoned hulls only.
+	/// Player-controlled, non-abandoned hulls are deliberately exempt from the AFK clocks.
 	var/crewless_since = 0
 	/// world.time the sweep first found this hull berthed at a dynamic encounter with
 	/// nothing alive at the site: nobody aboard, no living player anywhere on the site's
 	/// own z-levels, and no living NPC crew of its own. 0 whenever that stops holding.
 	/// At SHIP_SITE_DEAD_UNDOCK_TIME the hull is force-undocked so the site can release.
+	/// As with crewless_since, a non-abandoned player hull never enters this clock.
 	var/site_dead_since = 0
 	/// TRUE while the force-undock above is being refused (a cooldown, a hull overhang),
 	/// so the retry logs its reason once per streak instead of once a minute.
