@@ -249,7 +249,7 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 
 /// One item and everything inside it. Reagents travel beside the variables.
 /datum/ship_checkpoint/proc/capture_player_item(obj/item/item)
-	if(QDELETED(item))
+	if(QDELETED(item) || (item.flags_1 & HOLOGRAM_1))
 		return null
 	var/list/node = list(
 		"type" = "[item.type]",
@@ -317,6 +317,7 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 			// Only indexed lists of plain values: an access list, a filter setting. Assoc lists
 			// (armor, component data) are rebuilt by their item's own Initialize if needed.
 			var/list/plain = list()
+			var/list/path_positions = list()
 			var/plain_ok = TRUE
 			for(var/index in 1 to length(value))
 				var/entry = value[index]
@@ -325,10 +326,17 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 					break
 				if(ispath(entry))
 					plain += "[entry]"
+					path_positions += index
 				else
 					plain += entry
 			if(plain_ok && length(plain) == length(value))
-				entries += list(list("key" = "[key]", "value" = plain))
+				var/list/variable_entry = list("key" = "[key]", "value" = plain)
+				// Lists of type paths (for example a magazine's stored_ammo while it holds
+				// starting rounds) must come back as paths, not text. Without this marker
+				// the restored magazine kept strings and its Destroy tried to qdel them.
+				if(length(path_positions))
+					variable_entry["path_positions"] = path_positions
+				entries += list(variable_entry)
 	return entries
 
 /// Rebuilds one item tree. Reagents, variables and children are applied in that order.
@@ -356,6 +364,18 @@ GLOBAL_LIST_INIT(checkpoint_player_item_slot_vars, list(
 			var/value = entry["value"]
 			if(entry["path"] && istext(value))
 				value = text2path(value)
+			if(islist(value))
+				var/list/path_positions = entry["path_positions"]
+				if(islist(path_positions))
+					for(var/position in path_positions)
+						if(!isnum(position) || position < 1 || position > length(value))
+							continue
+						var/list_value = value[position]
+						if(!istext(list_value))
+							continue
+						var/list_path = text2path(list_value)
+						if(ispath(list_path))
+							value[position] = list_path
 			item.vars[key] = value
 	var/list/reagent_data = node["reagents"]
 	if(islist(reagent_data) && item.reagents)

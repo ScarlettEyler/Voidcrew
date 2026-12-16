@@ -28,6 +28,8 @@
 			continue
 		if(istype(creature, /mob/living/silicon))
 			continue
+		if(creature.flags_1 & HOLOGRAM_1)
+			continue
 		// A living, player-controlled human is a player body, not a mob to place.
 		if(creature.ckey && creature.stat != DEAD)
 			continue

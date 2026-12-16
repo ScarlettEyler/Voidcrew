@@ -513,7 +513,7 @@ GLOBAL_LIST_INIT(checkpoint_holder_list_vars, list(
 	var/list/children = list()
 	var/list/child_by_object = list()
 	for(var/atom/movable/thing as anything in holder.contents)
-		if(!isobj(thing))
+		if(!isobj(thing) || (thing.flags_1 & HOLOGRAM_1))
 			continue
 		// An object held by something else is recorded even when it holds nothing itself:
 		// an empty pot, a tool with its contents taken out, a drained beaker.
@@ -543,7 +543,7 @@ GLOBAL_LIST_INIT(checkpoint_holder_list_vars, list(
 				var/obj/held_object = value
 				// Only what this holder actually holds: an item it merely references elsewhere
 				// is not inside it and must not be duplicated into the save.
-				if(held_object.loc != holder)
+				if(held_object.loc != holder || (held_object.flags_1 & HOLOGRAM_1))
 					continue
 				var/list/known = child_by_object[held_object]
 				if(known)
@@ -567,7 +567,7 @@ GLOBAL_LIST_INIT(checkpoint_holder_list_vars, list(
 					if(!isobj(entry_value))
 						continue
 					var/obj/entry = entry_value
-					if(entry.loc != holder)
+					if(entry.loc != holder || (entry.flags_1 & HOLOGRAM_1))
 						continue
 					var/list/known = child_by_object[entry]
 					if(known)
