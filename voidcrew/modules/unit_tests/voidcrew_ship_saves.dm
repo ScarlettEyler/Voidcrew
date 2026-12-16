@@ -1280,6 +1280,7 @@
 	var/saved_jobs
 	/// The research fit_source() did.
 	var/list/saved_nodes = list()
+	var/saved_points = 137.5
 
 /datum/unit_test/voidcrew_ship_saves_hull/retrieval/New()
 	. = ..()
@@ -1495,6 +1496,7 @@
 			var/datum/experiment/physical/arcade_winner/finished = allocate(/datum/experiment/physical/arcade_winner)
 			web.available_experiments |= finished
 			web.complete_experiment(finished)
+			web.research_points[TECHWEB_POINT_TYPE_GENERIC] = saved_points
 	TEST_ASSERT(!length(fittings), "The test hull had no room for [length(fittings)] fittings")
 
 /// As lose_original() does for the checkpoint tests: flies the source away and deletes it.
@@ -1569,6 +1571,7 @@
 				var/list/repaid = web.award_experiment_completion(done)
 				TEST_ASSERT(!length(repaid), "[where]: the experiment paid out again")
 				TEST_ASSERT(ship.get_crew_record().research_reward_ledger[/datum/experiment/physical/arcade_winner], "[where]: the crew can be paid for it through a new disk")
+				TEST_ASSERT_EQUAL(web.research_points[TECHWEB_POINT_TYPE_GENERIC], saved_points, "[where]: the research lost its points")
 			if(istype(machine, /obj/machinery/atmospherics/components/tank/plasma))
 				plasma_tanks++
 				var/obj/machinery/atmospherics/components/tank/plasma_tank = machine

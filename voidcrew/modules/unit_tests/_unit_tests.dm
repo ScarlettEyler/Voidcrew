@@ -305,6 +305,15 @@
 #include "voidcrew_ship_modules.dm"
 #include "voidcrew_ship_orders.dm"
 #include "voidcrew_ship_saves.dm"
+#include "voidcrew_ship_saves_contents.dm"
+#include "voidcrew_ship_saves_players.dm"
+#include "voidcrew_ship_saves_resources.dm"
+#include "voidcrew_ship_saves_accounts.dm"
+#include "voidcrew_ship_saves_db_autosave.dm"
+#include "voidcrew_ship_saves_atmosphere.dm"
+#ifdef SHIP_SAVE_ALL_MACHINES
+#include "voidcrew_ship_saves_all_machines.dm"
+#endif
 #include "voidcrew_ship_silicons.dm"
 #include "voidcrew_ship_starting_guns.dm"
 #include "voidcrew_ship_turret_targeting.dm"
